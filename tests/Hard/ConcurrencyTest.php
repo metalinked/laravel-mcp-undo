@@ -74,7 +74,7 @@ class ConcurrencyTest extends HardTestCase
             [$from, $to, $amount] = [mt_rand(1, self::ROWS), mt_rand(1, self::ROWS), mt_rand(1, 9)];
             $done = false;
 
-            $this->runTool(function () use ($from, $to, $amount, &$done) {
+            $response = $this->runTool(function () use ($from, $to, $amount, &$done) {
                 try {
                     DB::transaction(function () use ($from, $to, $amount) {
                         Post::where('id', $from)->decrement('views', $amount);
@@ -90,7 +90,14 @@ class ConcurrencyTest extends HardTestCase
                 }
             })->assertOk();
 
-            if ($done && mt_rand(1, 4) === 1) {
+            // To the same row, nothing changes and there is nothing to record
+            if (! $done || $from === $to) {
+                continue;
+            }
+
+            $response->assertSee('Recorded as change');
+
+            if (mt_rand(1, 4) === 1) {
                 try {
                     McpUndo::revert(Change::latest('id')->first());
                 } catch (CannotRevert) {
