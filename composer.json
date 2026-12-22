@@ -1,6 +1,6 @@
 {
     "name": "metalinked/laravel-mcp-undo",
-    "description": "Undo what an AI agent changed in your Laravel app through MCP. Records each write with its values before and after, and reverts it without overwriting later edits.",
+    "description": "Undo what an AI agent changed in your Laravel database through MCP. Keeps the values from before and after each write, and refuses an undo that would overwrite later edits.",
     "type": "library",
     "keywords": [
         "laravel",

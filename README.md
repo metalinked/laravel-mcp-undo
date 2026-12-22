@@ -271,6 +271,10 @@ composer test-hard # random mixes, failures and concurrency, about a minute
 
 They use SQLite in memory. For MySQL or PostgreSQL, set `DB_CONNECTION` and the other `DB_*` variables to a database whose name ends in `_test`: the tests drop its tables.
 
+## Reporting a problem
+
+If a write was not recorded, or an undo did not leave the database as it was, open an [issue](https://github.com/metalinked/laravel-mcp-undo/issues). [CONTRIBUTING.md](CONTRIBUTING.md) says what to include. For security problems, follow [SECURITY.md](SECURITY.md) instead.
+
 ## License
 
 MIT. See [LICENSE.md](LICENSE.md).
