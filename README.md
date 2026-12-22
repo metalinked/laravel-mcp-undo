@@ -39,6 +39,8 @@ class AppServer extends Server
 
 Your tools stay as they are. The server now records what they write and has two more tools, `mcp_undo_list_changes` and `mcp_undo_revert_change`. The prefix keeps them apart from your own. After a write, the agent is told the change number.
 
+If your server already has its own tools to list or undo changes, remove them from `$tools`, and from its instructions if they are named there. With both, the agent may pick either one, and an undo made with yours is not marked as undone in this log. Add the table of your old log to `ignore_tables` too.
+
 ## What gets recorded
 
 Everything a tool call writes to the database, however it writes it. One tool call is one change.
@@ -150,7 +152,7 @@ Each undo is logged as a change too, with the user who asked for it. An undo can
 
 Undoing a creation deletes the record. That is refused when other records point at it, such as the comments somebody added to a new post, so their work is not lost. The package looks at the database's foreign keys and at the model's `hasOne`, `hasMany`, `morphMany` and `belongsToMany` relations (with a declared return type). Records created by the same change are undone first and do not count.
 
-A polymorphic reference with neither a foreign key nor a relation on the model cannot be detected.
+Two kinds of reference cannot be detected: a polymorphic one with neither a foreign key nor a relation on the model, and ids kept inside a JSON or text column, such as `item_ids: [3, 7]`. If a model is used that way, check it yourself with `BlocksRevert` (see below).
 
 To delete records of some models even when they are used:
 
