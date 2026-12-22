@@ -1,5 +1,10 @@
 # Laravel MCP Undo
 
+[![Tests](https://img.shields.io/github/actions/workflow/status/metalinked/laravel-mcp-undo/tests.yml?branch=main&label=tests&style=flat-square)](https://github.com/metalinked/laravel-mcp-undo/actions/workflows/tests.yml)
+[![GitHub Release](https://img.shields.io/github/v/release/metalinked/laravel-mcp-undo?style=flat-square)](https://github.com/metalinked/laravel-mcp-undo/releases)
+[![Total Downloads](https://img.shields.io/packagist/dt/metalinked/laravel-mcp-undo?style=flat-square)](https://packagist.org/packages/metalinked/laravel-mcp-undo)
+[![License](https://img.shields.io/packagist/l/metalinked/laravel-mcp-undo?style=flat-square)](https://github.com/metalinked/laravel-mcp-undo/blob/main/LICENSE.md)
+
 Undo what an AI agent changed in your Laravel app.
 
 When an agent writes to your database through [laravel/mcp](https://github.com/laravel/mcp), this package keeps the values from before and after. The agent, or you, can then put them back. If somebody edited those records in the meantime, the undo is refused, so newer work is never overwritten.
@@ -16,6 +21,8 @@ Agent:  [mcp_undo_revert_change 42] Undone. The post is back to how it was.
 PHP 8.2 or later, Laravel 12 or 13, and `laravel/mcp` 1.1 or later. SQLite, MySQL and PostgreSQL.
 
 ## Installation
+
+The package is on [Packagist](https://packagist.org/packages/metalinked/laravel-mcp-undo). Install it with Composer and create its table:
 
 ```bash
 composer require metalinked/laravel-mcp-undo
@@ -38,6 +45,8 @@ class AppServer extends Server
 ```
 
 Your tools stay as they are. The server now records what they write and has two more tools, `mcp_undo_list_changes` and `mcp_undo_revert_change`. The prefix keeps them apart from your own. After a write, the agent is told the change number.
+
+To check that it works in your app, run `php artisan mcp-undo:check`.
 
 If your server already has its own tools to list or undo changes, remove them from `$tools`, and from its instructions if they are named there. With both, the agent may pick either one, and an undo made with yours is not marked as undone in this log. Add the table of your old log to `ignore_tables` too.
 
