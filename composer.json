@@ -1,0 +1,66 @@
+{
+    "name": "metalinked/laravel-mcp-undo",
+    "description": "Undo what an AI agent changed in your Laravel app through MCP. Records each write with its values before and after, and reverts it without overwriting later edits.",
+    "type": "library",
+    "keywords": [
+        "laravel",
+        "mcp",
+        "model-context-protocol",
+        "ai",
+        "ai-agents",
+        "undo",
+        "revert",
+        "audit-log"
+    ],
+    "homepage": "https://github.com/metalinked/laravel-mcp-undo",
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "Metalinked",
+            "email": "info@metalinked.net"
+        }
+    ],
+    "require": {
+        "php": "^8.2",
+        "ext-zlib": "*",
+        "illuminate/console": "^12.41|^13.0",
+        "illuminate/database": "^12.41|^13.0",
+        "illuminate/queue": "^12.41|^13.0",
+        "illuminate/support": "^12.41|^13.0",
+        "laravel/mcp": "^1.1"
+    },
+    "require-dev": {
+        "larastan/larastan": "^3.0",
+        "laravel/pint": "^1.18",
+        "orchestra/testbench": "^10.0|^11.0",
+        "phpunit/phpunit": "^11.5|^12.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Metalinked\\McpUndo\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Metalinked\\McpUndo\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "format": "pint",
+        "analyse": "phpstan analyse --memory-limit=1G",
+        "test": "phpunit",
+        "test-hard": "phpunit --testsuite Hard"
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Metalinked\\McpUndo\\McpUndoServiceProvider"
+            ]
+        }
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}

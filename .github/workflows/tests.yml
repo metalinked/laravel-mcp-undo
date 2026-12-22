@@ -1,0 +1,126 @@
+name: Tests
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+  # The package reads Laravel's call stack: find out when a new version changes it
+  schedule:
+    - cron: '0 5 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    strategy:
+      fail-fast: false
+      matrix:
+        php: [ '8.2', '8.3', '8.4' ]
+        laravel: [ 12, 13 ]
+        database: [ sqlite, mysql, pgsql ]
+        dependencies: [ highest ]
+        exclude:
+          - php: '8.2'
+            laravel: 13
+        include:
+          - { php: '8.2', laravel: 12, database: sqlite, dependencies: lowest }
+          - { php: '8.3', laravel: 13, database: sqlite, dependencies: lowest }
+
+    name: PHP ${{ matrix.php }}, Laravel ${{ matrix.laravel }}, ${{ matrix.database }}, ${{ matrix.dependencies }}
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MYSQL_DATABASE: undo_test
+        ports: [ '3306:3306' ]
+        options: --health-cmd="mysqladmin ping" --health-interval=5s --health-timeout=5s --health-retries=20
+      pgsql:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: undo_test
+        ports: [ '5432:5432' ]
+        options: --health-cmd="pg_isready" --health-interval=5s --health-timeout=5s --health-retries=20
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: pdo_sqlite, pdo_mysql, pdo_pgsql, zlib
+          coverage: none
+
+      # The lowest versions have known advisories, and here they are only tested
+      - run: composer config --no-interaction policy.advisories.block false
+
+      - run: composer update --prefer-dist --no-interaction --prefer-stable --with="illuminate/database:^${{ matrix.laravel }}.0" ${{ matrix.dependencies == 'lowest' && '--prefer-lowest --with=laravel/mcp:1.1.0' || '' }}
+
+      - name: Choose the database
+        if: matrix.database != 'sqlite'
+        run: |
+          {
+            echo "DB_CONNECTION=${{ matrix.database }}"
+            echo "DB_HOST=127.0.0.1"
+            echo "DB_PORT=${{ matrix.database == 'mysql' && 3306 || 5432 }}"
+            echo "DB_DATABASE=undo_test"
+            echo "DB_USERNAME=${{ matrix.database == 'mysql' && 'root' || 'postgres' }}"
+            echo "DB_PASSWORD="
+          } >> "$GITHUB_ENV"
+
+      - run: vendor/bin/phpunit
+
+      # Random mixes of writes, failures on purpose and several processes at once
+      - run: vendor/bin/phpunit --testsuite Hard
+        if: matrix.dependencies == 'highest'
+        env:
+          HARD_SECONDS: 20
+
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    name: Code style and static analysis
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+
+      - run: composer update --prefer-dist --no-interaction
+
+      - run: vendor/bin/pint --test
+
+      - run: vendor/bin/phpstan analyse --memory-limit=1G
+
+  # What is coming in the next versions. It can fail without blocking anything
+  next:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    name: Development versions of Laravel and laravel/mcp
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_sqlite, zlib
+          coverage: none
+
+      - run: |
+          composer config minimum-stability dev
+          composer config prefer-stable false
+          composer update --prefer-dist --no-interaction
+
+      - run: vendor/bin/phpunit

@@ -1,0 +1,85 @@
+<?php
+
+namespace Metalinked\McpUndo\Tests;
+
+use Metalinked\McpUndo\Facades\McpUndo;
+use Metalinked\McpUndo\Mcp\Tools\ListChanges;
+use Metalinked\McpUndo\Mcp\Tools\RevertChange;
+use Metalinked\McpUndo\Models\Change;
+use Metalinked\McpUndo\Recorder;
+use Metalinked\McpUndo\Tests\Fixtures\Post;
+use Metalinked\McpUndo\Tests\Fixtures\PublishPost;
+use Metalinked\McpUndo\Tests\Fixtures\Server;
+use Metalinked\McpUndo\Tests\Fixtures\User;
+
+class McpToolsTest extends TestCase
+{
+    public function test_a_tool_records_and_the_agent_undoes_it(): void
+    {
+        $user = User::create(['name' => 'Ann']);
+        $post = Post::create(['title' => 'Hello']);
+
+        Server::actingAs($user)->tool(PublishPost::class, ['id' => $post->id])->assertOk();
+        $change = Change::sole();
+        $this->assertSame(['publish_post', (string) $user->id], [$change->tool, $change->user_id]);
+
+        Server::actingAs($user)->tool(ListChanges::class)->assertOk()->assertSee('published');
+        Server::actingAs($user)->tool(RevertChange::class, ['id' => $change->id])->assertOk();
+
+        $this->assertSame('draft', $post->fresh()->status);
+        $this->assertSame('mcp_undo_revert_change', Change::latest('id')->first()->tool);
+    }
+
+    public function test_users_only_reach_their_own_changes(): void
+    {
+        [$ann, $bob] = [User::create(['name' => 'Ann']), User::create(['name' => 'Bob'])];
+        $post = Post::create(['title' => 'Hello']);
+        Server::actingAs($ann)->tool(PublishPost::class, ['id' => $post->id]);
+        $change = Change::sole();
+
+        Server::actingAs($bob)->tool(ListChanges::class)->assertOk()->assertDontSee('publish_post');
+        Server::actingAs($bob)->tool(RevertChange::class, ['id' => $change->id])->assertHasErrors(['No change with id']);
+
+        McpUndo::authorizeUsing(fn () => true);
+
+        Server::actingAs($bob)->tool(ListChanges::class)->assertSee('publish_post');
+        Server::actingAs($bob)->tool(RevertChange::class, ['id' => $change->id])->assertOk();
+    }
+
+    public function test_hidden_columns_are_not_shown_but_are_restored(): void
+    {
+        $user = User::create(['name' => 'Ann']);
+        $post = Post::create(['title' => 'Hello', 'secret' => 'old-secret'])->fresh();
+        $change = McpUndo::record('t', fn (Recorder $r) => $r->update($post, ['secret' => 'new-secret']), user: $user);
+
+        Server::actingAs($user)->tool(ListChanges::class)
+            ->assertSee('[hidden]')
+            ->assertDontSee(['old-secret', 'new-secret']);
+        Server::actingAs($user)->tool(RevertChange::class, ['id' => $change->id])
+            ->assertOk()
+            ->assertDontSee(['old-secret', 'new-secret']);
+
+        $this->assertSame('old-secret', $post->fresh()->secret);
+    }
+
+    public function test_the_refusal_reaches_the_agent(): void
+    {
+        $user = User::create(['name' => 'Ann']);
+        $post = Post::create(['title' => 'Hello']);
+        Server::actingAs($user)->tool(PublishPost::class, ['id' => $post->id]);
+        $post->fresh()->update(['status' => 'archived']);
+
+        Server::actingAs($user)->tool(RevertChange::class, ['id' => Change::sole()->id])
+            ->assertHasErrors(['edited afterwards']);
+    }
+
+    public function test_artisan_commands(): void
+    {
+        $post = Post::create(['title' => 'Hello'])->fresh();
+        $change = McpUndo::record('t', fn (Recorder $r) => $r->update($post, ['title' => 'New']));
+
+        $this->artisan('mcp-undo:list')->assertSuccessful();
+        $this->artisan('mcp-undo:revert', ['id' => $change->id])->assertSuccessful();
+        $this->artisan('mcp-undo:revert', ['id' => $change->id])->assertFailed();
+    }
+}
