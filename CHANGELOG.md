@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - 2026-12-24
 
 - `$change->before($record, 'path')` gives the value that a column had before the change.
 - `blockRevertUsing()` and `afterReverting()` can be called more than once. Before, the last call replaced the others without any warning.
