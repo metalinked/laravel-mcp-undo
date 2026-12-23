@@ -2,6 +2,7 @@
 
 namespace Metalinked\McpUndo\Tests;
 
+use Laravel\Mcp\Facades\Mcp;
 use Laravel\Mcp\Server\Attributes\Name;
 use Metalinked\McpUndo\Check\CheckTransport;
 use Metalinked\McpUndo\Facades\McpUndo;
@@ -9,6 +10,7 @@ use Metalinked\McpUndo\Mcp\Tools\ListChanges;
 use Metalinked\McpUndo\Mcp\Tools\RevertChange;
 use Metalinked\McpUndo\Models\Change;
 use Metalinked\McpUndo\Recorder;
+use Metalinked\McpUndo\Tests\Fixtures\OwnConstructorServer;
 use Metalinked\McpUndo\Tests\Fixtures\Post;
 use Metalinked\McpUndo\Tests\Fixtures\PublishPost;
 use Metalinked\McpUndo\Tests\Fixtures\ReadOnlyServer;
@@ -101,6 +103,19 @@ class McpToolsTest extends TestCase
         $this->assertSame('Hello', $post->fresh()->title);
     }
 
+    public function test_a_server_with_its_own_constructor_records_too(): void
+    {
+        $user = User::create(['name' => 'Ann']);
+        $post = Post::create(['title' => 'Hello']);
+
+        OwnConstructorServer::actingAs($user)->tool(PublishPost::class, ['id' => $post->id])->assertOk()->assertSee('Recorded as change #1.');
+        OwnConstructorServer::actingAs($user)->tool(RevertChange::class, ['id' => 1])->assertOk();
+        $this->assertSame('draft', $post->fresh()->status);
+
+        Mcp::web('mcp', OwnConstructorServer::class);
+        $this->postJson('mcp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list'])->assertOk()->assertSee('mcp_undo_revert_change');
+    }
+
     public function test_the_agent_is_told_the_tool_that_the_server_has(): void
     {
         $post = Post::create(['title' => 'Hello']);
@@ -123,6 +138,9 @@ class McpToolsTest extends TestCase
      */
     private function toolsOf(string $server): array
     {
-        return (fn () => $this->tools)->call(new $server(new CheckTransport));
+        $server = new $server(new CheckTransport);
+        $server->start();
+
+        return (fn () => $this->tools)->call($server);
     }
 }

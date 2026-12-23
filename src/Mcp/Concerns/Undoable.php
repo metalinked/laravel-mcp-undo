@@ -2,7 +2,6 @@
 
 namespace Metalinked\McpUndo\Mcp\Concerns;
 
-use Laravel\Mcp\Server\Contracts\Transport;
 use Metalinked\McpUndo\Mcp\RecordingCallTool;
 use Metalinked\McpUndo\Mcp\Tools\ListChanges;
 use Metalinked\McpUndo\Mcp\Tools\RevertChange;
@@ -13,10 +12,9 @@ use Metalinked\McpUndo\Mcp\Tools\RevertChange;
  */
 trait Undoable
 {
-    public function __construct(Transport $transport)
+    // Not in the constructor: a server with its own would replace it, and nothing would be recorded
+    public function start(): void
     {
-        parent::__construct($transport);
-
         $this->addMethod('tools/call', RecordingCallTool::class);
 
         foreach ($this->offersUndo() ? [ListChanges::class, RevertChange::class] : [] as $tool) {
@@ -24,6 +22,8 @@ trait Undoable
                 $this->tools[] = $tool;
             }
         }
+
+        parent::start();
     }
 
     /**
