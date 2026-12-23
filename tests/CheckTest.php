@@ -6,6 +6,7 @@ use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Mcp\Server\Methods\CallTool;
+use Metalinked\McpUndo\Facades\McpUndo;
 use Metalinked\McpUndo\Mcp\RecordingCallTool;
 use Metalinked\McpUndo\Models\Change;
 
@@ -39,5 +40,15 @@ class CheckTest extends TestCase
         Event::forget(QueryExecuted::class);
 
         $this->artisan('mcp-undo:check')->expectsOutputToContain('did not put everything back')->assertFailed();
+    }
+
+    public function test_it_runs_without_what_the_application_added(): void
+    {
+        McpUndo::authorizeUsing(fn () => false);
+
+        $this->artisan('mcp-undo:check')->assertSuccessful();
+
+        // And it is still there afterwards
+        $this->assertFalse(McpUndo::allows(null, new Change));
     }
 }

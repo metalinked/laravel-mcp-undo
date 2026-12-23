@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: `mcp-undo:check` failed in apps whose `authorizeUsing()` does not allow requests without a user.
+
 ## 0.1.0 - 2026-12-22
 
 First version.

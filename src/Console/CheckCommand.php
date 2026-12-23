@@ -6,10 +6,12 @@ use Composer\InstalledVersions;
 use Illuminate\Console\Command;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Facade;
 use Metalinked\McpUndo\Capture;
 use Metalinked\McpUndo\Check\CheckRecord;
 use Metalinked\McpUndo\Check\CheckServer;
 use Metalinked\McpUndo\Check\CheckTransport;
+use Metalinked\McpUndo\McpUndo;
 use Metalinked\McpUndo\Models\Change;
 use RuntimeException;
 use Throwable;
@@ -53,6 +55,10 @@ class CheckCommand extends Command
         $log = (new Change)->getConnection();
         $log->beginTransaction();
 
+        // Without what the application added to it: its callbacks do not expect these records
+        $configured = app(McpUndo::class);
+        $this->useInstance(new McpUndo);
+
         try {
             $records->getSchemaBuilder()->create('records', function (Blueprint $table) {
                 $table->id();
@@ -77,9 +83,16 @@ class CheckCommand extends Command
                 throw new RuntimeException("The undo did not put everything back. It answered: {$answer['text']}");
             }
         } finally {
+            $this->useInstance($configured);
             $log->rollBack();
             DB::purge(CheckRecord::CONNECTION);
         }
+    }
+
+    private function useInstance(McpUndo $instance): void
+    {
+        $this->laravel->instance(McpUndo::class, $instance);
+        Facade::clearResolvedInstance(McpUndo::class);
     }
 
     private function check(string $what, callable $check): bool
