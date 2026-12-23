@@ -2,6 +2,7 @@
 
 namespace Metalinked\McpUndo;
 
+use Closure;
 use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
@@ -26,7 +27,10 @@ class Reverter
 
     private References $references;
 
-    public function __construct(private Change $change, private Capture $capture, private ?Access $access = null)
+    /**
+     * @param  (Closure(Change): ?string)|null  $blocker  The application's own reasons to refuse
+     */
+    public function __construct(private Change $change, private Capture $capture, private ?Access $access = null, private ?Closure $blocker = null)
     {
         $this->entries = array_map(fn (array $entry) => new Entry($entry), $change->entries);
     }
@@ -281,16 +285,14 @@ class Reverter
             throw new CannotRevert("Change #{$change->id} cannot be undone: it also made writes that could not be recorded ($tables), so it would be left half undone.");
         }
 
-        foreach ($this->entries as $entry) {
-            $model = match (true) {
-                $entry->model !== null => $entry->currentModel(),
-                isset($entry->data['relation']) => Snapshot::newModel($entry->data['relation']['model'])->newQueryWithoutScopes()->lockForUpdate()->find($entry->data['relation']['id']),
-                default => null,
-            };
-
-            if ($model instanceof BlocksRevert && $reason = $model->revertBlockedReason($change)) {
+        foreach (Models::behind($this->entries) as $record) {
+            if ($record instanceof BlocksRevert && $reason = $record->revertBlockedReason($change)) {
                 throw new CannotRevert("Change #{$change->id} cannot be undone: {$reason}");
             }
+        }
+
+        if ($this->blocker && $reason = ($this->blocker)($change)) {
+            throw new CannotRevert("Change #{$change->id} cannot be undone: {$reason}");
         }
     }
 

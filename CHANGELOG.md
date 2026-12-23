@@ -2,7 +2,11 @@
 
 ## Unreleased
 
+- `McpUndo::blockRevertUsing()` refuses undos from one place, with the whole change at hand.
+- `McpUndo::afterReverting()` runs your code when an undo is done. What it writes becomes part of the undo. The README explains why apps with a review status need it.
+- `$change->affectedModels()` and `$change->wrote()` tell what a change wrote.
 - `offersUndo()` on the server hides the two tools from the agent, for servers that can be read only.
+- Fixed: `BlocksRevert` was not asked about rows written with the query builder, with SQL or by a foreign key. Some undos that went ahead before are refused now.
 - Fixed: the agent was told to use `mcp_undo_revert_change` on servers that do not have it.
 - Fixed: `mcp-undo:check` failed in apps whose `authorizeUsing()` does not allow requests without a user.
 

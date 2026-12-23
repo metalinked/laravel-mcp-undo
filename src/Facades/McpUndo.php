@@ -15,6 +15,8 @@ use Metalinked\McpUndo\Models\Change;
  * @method static \Illuminate\Support\Collection<int, Change> changesFor(?Authenticatable $user, int $limit = 20)
  * @method static bool allows(?Authenticatable $user, Change $change)
  * @method static void authorizeUsing(Closure $callback)
+ * @method static void blockRevertUsing(Closure $callback)
+ * @method static void afterReverting(Closure $callback)
  * @method static void resolveClientUsing(Closure $callback)
  *
  * @see \Metalinked\McpUndo\McpUndo

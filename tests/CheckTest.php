@@ -9,6 +9,7 @@ use Laravel\Mcp\Server\Methods\CallTool;
 use Metalinked\McpUndo\Facades\McpUndo;
 use Metalinked\McpUndo\Mcp\RecordingCallTool;
 use Metalinked\McpUndo\Models\Change;
+use RuntimeException;
 
 class CheckTest extends TestCase
 {
@@ -45,6 +46,8 @@ class CheckTest extends TestCase
     public function test_it_runs_without_what_the_application_added(): void
     {
         McpUndo::authorizeUsing(fn () => false);
+        McpUndo::blockRevertUsing(fn () => 'never.');
+        McpUndo::afterReverting(fn () => throw new RuntimeException('boom'));
 
         $this->artisan('mcp-undo:check')->assertSuccessful();
 

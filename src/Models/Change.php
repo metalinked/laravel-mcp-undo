@@ -7,6 +7,11 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
+use Metalinked\McpUndo\Entry;
+use Metalinked\McpUndo\Exceptions\CannotRevert;
+use Metalinked\McpUndo\Models;
+use Metalinked\McpUndo\Snapshot;
 
 /**
  * One logged change. `entries` has one item per row touched, with the raw values before and
@@ -69,6 +74,51 @@ class Change extends Model
     public function readEntries(): array
     {
         return $this->entries;
+    }
+
+    /**
+     * The records it wrote, and those whose many-to-many relations it changed: each one once,
+     * as it is now, or as it was if it is gone. Rows of tables without a model are not here.
+     *
+     * @return Collection<int, Model>
+     */
+    public function affectedModels(): Collection
+    {
+        return Models::behind($this->readable());
+    }
+
+    /**
+     * Whether it wrote this record, or this column of it. Creating or deleting a record
+     * writes all of them.
+     */
+    public function wrote(Model $record, ?string $column = null): bool
+    {
+        foreach ($this->readable() as $entry) {
+            if ($entry->isAbout($record) && ($column === null || array_key_exists($column, $entry->data['before'] ?? $entry->data['after']))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @return list<Entry> Those whose model is still in the application
+     */
+    private function readable(): array
+    {
+        $entries = [];
+
+        foreach ($this->entries as $entry) {
+            try {
+                isset($entry['relation']) && Snapshot::newModel($entry['relation']['model']);
+                $entries[] = new Entry($entry);
+            } catch (CannotRevert) {
+                // Removed since
+            }
+        }
+
+        return $entries;
     }
 
     public function subject(): MorphTo

@@ -42,6 +42,18 @@ final class Entry
         return ! $this->model && $this->data['key'] === null;
     }
 
+    public function isAbout(Model $record): bool
+    {
+        if ($this->table->id() !== Table::of($record->getConnection(), $record->getTable())->id()) {
+            return false;
+        }
+
+        $name = $record->getKeyName();
+        $id = $this->data['id'] ?? $this->data['key'][$name] ?? $this->data['before'][$name] ?? $this->data['after'][$name] ?? null;
+
+        return $id !== null && Snapshot::same($id, Stream::contents($record->getRawOriginal($name)));
+    }
+
     public function current(): ?array
     {
         return $this->table->find($this->model ? [$this->model->getKeyName() => $this->data['id']] : $this->data['key']);
@@ -60,6 +72,41 @@ final class Entry
     public function label(): string
     {
         return self::describe($this->data);
+    }
+
+    /**
+     * Add to the entries of a change what was written after it, so that each row is there
+     * once, with how it ended up.
+     *
+     * @param  list<array<string, mixed>>  $entries
+     * @param  list<array<string, mixed>>  $later
+     * @return list<array<string, mixed>>
+     */
+    public static function merge(array $entries, array $later): array
+    {
+        $merged = [];
+
+        foreach ([...$entries, ...$later] as $data) {
+            $entry = new self($data);
+            $row = $entry->isKeyless() ? count($merged) : $entry->table->id().'|'.implode("\0", $entry->model ? [$data['id']] : $data['key']);
+
+            if (! $first = $merged[$row] ?? null) {
+                $merged[$row] = $data;
+
+                continue;
+            }
+
+            $before = $first['before'] === null ? null : $first['before'] + ($data['before'] ?? []);
+            $after = $data['after'] === null ? null : [...$first['after'] ?? [], ...$data['after']];
+
+            $merged[$row] = [...$first, 'before' => $before, 'after' => $after, 'op' => match (true) {
+                $before === null => Change::CREATE,
+                $after === null => Change::DELETE,
+                default => Change::UPDATE,
+            }];
+        }
+
+        return array_values(array_filter($merged, fn (array $data) => $data['before'] !== null || $data['after'] !== null));
     }
 
     /**

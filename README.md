@@ -153,7 +153,7 @@ An undo is refused when:
 - a record it touched is gone, or a record it deleted exists again
 - the database rejects the old values, for example because a unique value has been taken
 - a record it created is used by others now
-- your model says so (see below)
+- your application says so (see below)
 
 Each undo is logged as a change too, with the user who asked for it. An undo cannot itself be undone.
 
@@ -161,7 +161,7 @@ Each undo is logged as a change too, with the user who asked for it. An undo can
 
 Undoing a creation deletes the record. That is refused when other records point at it, such as the comments somebody added to a new post, so their work is not lost. The package looks at the database's foreign keys and at the model's `hasOne`, `hasMany`, `morphMany` and `belongsToMany` relations (with a declared return type). Records created by the same change are undone first and do not count.
 
-Two kinds of reference cannot be detected: a polymorphic one with neither a foreign key nor a relation on the model, and ids kept inside a JSON or text column, such as `item_ids: [3, 7]`. If a model is used that way, check it yourself with `BlocksRevert` (see below).
+Two kinds of reference cannot be detected: a polymorphic one with neither a foreign key nor a relation on the model, and ids kept inside a JSON or text column, such as `item_ids: [3, 7]`. If a model is used that way, refuse the undo yourself (see below).
 
 To delete records of some models even when they are used:
 
@@ -186,6 +186,42 @@ class Newsletter extends Model implements BlocksRevert
     }
 }
 ```
+
+The model is asked however its row was written, also with the query builder or by a foreign key. For that, the package looks for the model of the table in `app/Models` and in the morph map. Models kept anywhere else are only asked about what was written through them.
+
+When the rule is about more than one model, write it once in a service provider:
+
+```php
+use Metalinked\McpUndo\Facades\McpUndo;
+
+McpUndo::blockRevertUsing(function (Change $change) {
+    $published = $change->affectedModels()->contains(
+        fn ($record) => ($record instanceof Section ? $record->page : $record)?->status === 'published'
+    );
+
+    return $published ? 'the page is already published.' : null;
+});
+```
+
+`$change->affectedModels()` has the models that the change wrote, as they are now, or as they were if they have been deleted. A record whose tags changed is there too. Rows of a table without a model are not. `$change->wrote($record, 'status')` tells whether the change wrote that column.
+
+## After an undo
+
+`afterReverting()` runs your code when an undo is done, for example to add a line to your own history. It gets the undo and the change that was undone.
+
+You need it if your records go through a review. Say the agent edits an approved post, which takes it back to draft, and then somebody changes its price. Undoing the agent's edit makes the post approved again, with a price that nobody approved. The undo is not refused, because nobody edited the same columns. To leave it as a draft:
+
+```php
+McpUndo::afterReverting(function (Change $undo, Change $original) {
+    foreach ($undo->affectedModels() as $record) {
+        if ($record instanceof Post && $undo->wrote($record, 'status')) {
+            $record->update(['status' => 'draft']);
+        }
+    }
+});
+```
+
+What it writes to the database becomes part of the undo, so the agent is told how the records ended up. It runs inside the transaction of the undo. If it fails, nothing is undone, and it can throw `CannotRevert` to refuse. After a deadlock it runs again, so leave calls to other services for `DB::afterCommit()`.
 
 ## Servers that can be read only
 

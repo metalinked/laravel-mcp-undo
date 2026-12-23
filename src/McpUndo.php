@@ -23,6 +23,10 @@ class McpUndo
 
     private ?Closure $clientResolver = null;
 
+    private ?Closure $blocker = null;
+
+    private ?Closure $afterReverting = null;
+
     /**
      * Run the callback inside a transaction and log everything it writes.
      * Returns null when nothing changed. Without a user, the authenticated one is used.
@@ -105,7 +109,7 @@ class McpUndo
             }
 
             try {
-                $entries = (new Reverter($log, app(Capture::class), $authorize && $user ? new Access($user) : null))->revert();
+                $entries = (new Reverter($log, app(Capture::class), $authorize && $user ? new Access($user) : null, $this->blocker))->revert();
             } catch (DecryptException $e) {
                 throw new CannotRevert("Change #{$log->id} cannot be undone: it was encrypted with another application key.", previous: $e);
             } catch (QueryException $e) {
@@ -131,6 +135,10 @@ class McpUndo
             );
 
             $log->update(['reverted_by_id' => $undo->id]);
+
+            if ($this->afterReverting) {
+                $this->finishReverting($this->afterReverting, $undo, $log);
+            }
 
             return $undo;
         }, 3);
@@ -184,6 +192,45 @@ class McpUndo
     public function authorizeUsing(Closure $callback): void
     {
         $this->authorizer = $callback;
+    }
+
+    /**
+     * Refuse the undo of a change, whatever it wrote and however. The callback gets the change
+     * and returns the reason, or null to let it be undone.
+     *
+     * @param  Closure(Change): ?string  $callback
+     */
+    public function blockRevertUsing(Closure $callback): void
+    {
+        $this->blocker = $callback;
+    }
+
+    /**
+     * Run something when an undo is done, before its transaction is committed. The callback
+     * gets the undo and the change it undid, and what it writes becomes part of the undo.
+     *
+     * @param  Closure(Change, Change): mixed  $callback
+     */
+    public function afterReverting(Closure $callback): void
+    {
+        $this->afterReverting = $callback;
+    }
+
+    private function finishReverting(Closure $callback, Change $undo, Change $original): void
+    {
+        $tracker = new Tracker;
+        app(Capture::class)->track($tracker, fn () => $callback($undo, $original));
+
+        // So the log, and what the agent is told, is how the records really ended up
+        if ($entries = $tracker->entries()) {
+            $undo->entries = Entry::merge($undo->entries, $entries);
+        }
+
+        if ($unrecorded = $tracker->unrecorded()) {
+            $undo->unrecorded = $unrecorded;
+        }
+
+        $undo->save();
     }
 
     /**

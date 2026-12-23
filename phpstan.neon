@@ -6,3 +6,6 @@ parameters:
     paths:
         - src
         - tests/Fixtures
+    excludePaths:
+        # It extends a class that is not there, on purpose
+        - tests/Fixtures/app/Models/Broken.php
