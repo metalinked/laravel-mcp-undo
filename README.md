@@ -187,6 +187,24 @@ class Newsletter extends Model implements BlocksRevert
 }
 ```
 
+## Servers that can be read only
+
+If your server has a mode without writing, take the undo away from the agent too:
+
+```php
+class AppServer extends Server
+{
+    use Undoable;
+
+    protected function offersUndo(): bool
+    {
+        return config('mcp.write');
+    }
+}
+```
+
+The agent does not get the two tools. Whatever the other tools write is still recorded, and you can undo it from the terminal or from your code.
+
 ## Emails and notifications
 
 Your model events run during an undo, to keep caches and search indexes up to date. Emails and notifications that they send through Laravel are stopped, also when they go through a queue. To send them anyway, set `send_messages` to `true` in the config.

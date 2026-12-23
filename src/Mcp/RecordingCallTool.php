@@ -6,9 +6,11 @@ use Generator;
 use Illuminate\Support\Facades\Log;
 use Laravel\Mcp\Server\Methods\CallTool;
 use Laravel\Mcp\Server\ServerContext;
+use Laravel\Mcp\Server\Tool;
 use Laravel\Mcp\Transport\JsonRpcRequest;
 use Laravel\Mcp\Transport\JsonRpcResponse;
 use Metalinked\McpUndo\Capture;
+use Metalinked\McpUndo\Mcp\Tools\RevertChange;
 use Metalinked\McpUndo\McpUndo;
 use Throwable;
 
@@ -27,33 +29,33 @@ class RecordingCallTool extends CallTool
             $response = parent::handle($request, $context);
         } catch (Throwable $e) {
             // Whatever was written before the failure is still there
-            $this->finish($capture, $tool);
+            $this->finish($capture, $tool, $context);
 
             throw $e;
         }
 
         if ($response instanceof Generator) {
-            return $this->stream($capture, $tool, $response);
+            return $this->stream($capture, $tool, $response, $context);
         }
 
-        return $this->annotate($response, $this->finish($capture, $tool));
+        return $this->annotate($response, $this->finish($capture, $tool, $context));
     }
 
-    private function stream(Capture $capture, string $tool, Generator $messages): Generator
+    private function stream(Capture $capture, string $tool, Generator $messages, ServerContext $context): Generator
     {
         try {
             foreach ($messages as $message) {
-                yield isset($message->content['result']) ? $this->annotate($message, $this->finish($capture, $tool)) : $message;
+                yield isset($message->content['result']) ? $this->annotate($message, $this->finish($capture, $tool, $context)) : $message;
             }
         } finally {
             if ($capture->isActive()) {
-                $this->finish($capture, $tool);
+                $this->finish($capture, $tool, $context);
             }
         }
     }
 
     // Returns what to tell the agent, or null when there was nothing to record
-    private function finish(Capture $capture, string $tool): ?string
+    private function finish(Capture $capture, string $tool, ServerContext $context): ?string
     {
         $notes = $changes = $unrecorded = [];
 
@@ -70,7 +72,8 @@ class RecordingCallTool extends CallTool
 
         if ($changes) {
             $ids = implode(', ', array_map(fn (int $id) => "#$id", $changes));
-            $notes[] = "Recorded as change $ids.".($unrecorded ? '' : ' Use mcp_undo_revert_change to undo it.');
+            $undo = $unrecorded ? null : $context->tools()->first(fn (Tool $tool) => $tool instanceof RevertChange);
+            $notes[] = "Recorded as change $ids.".($undo ? " Use {$undo->name()} to undo it." : '');
         }
 
         if ($unrecorded) {

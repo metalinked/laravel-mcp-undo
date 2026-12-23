@@ -2,6 +2,8 @@
 
 namespace Metalinked\McpUndo\Tests;
 
+use Laravel\Mcp\Server\Attributes\Name;
+use Metalinked\McpUndo\Check\CheckTransport;
 use Metalinked\McpUndo\Facades\McpUndo;
 use Metalinked\McpUndo\Mcp\Tools\ListChanges;
 use Metalinked\McpUndo\Mcp\Tools\RevertChange;
@@ -9,7 +11,10 @@ use Metalinked\McpUndo\Models\Change;
 use Metalinked\McpUndo\Recorder;
 use Metalinked\McpUndo\Tests\Fixtures\Post;
 use Metalinked\McpUndo\Tests\Fixtures\PublishPost;
+use Metalinked\McpUndo\Tests\Fixtures\ReadOnlyServer;
+use Metalinked\McpUndo\Tests\Fixtures\Script;
 use Metalinked\McpUndo\Tests\Fixtures\Server;
+use Metalinked\McpUndo\Tests\Fixtures\UndoableServer;
 use Metalinked\McpUndo\Tests\Fixtures\User;
 
 class McpToolsTest extends TestCase
@@ -81,5 +86,43 @@ class McpToolsTest extends TestCase
         $this->artisan('mcp-undo:list')->assertSuccessful();
         $this->artisan('mcp-undo:revert', ['id' => $change->id])->assertSuccessful();
         $this->artisan('mcp-undo:revert', ['id' => $change->id])->assertFailed();
+    }
+
+    public function test_a_server_can_leave_the_undo_out(): void
+    {
+        $post = Post::create(['title' => 'Hello']);
+        Script::$run = fn () => Post::query()->find($post->id)->update(['title' => 'New']);
+
+        ReadOnlyServer::tool(Script::class)->assertOk()->assertSee('Recorded as change #1.')->assertDontSee('to undo it');
+        $this->assertSame([], array_values(array_intersect([ListChanges::class, RevertChange::class], $this->toolsOf(ReadOnlyServer::class))));
+        $this->assertContains(RevertChange::class, $this->toolsOf(UndoableServer::class));
+
+        McpUndo::revert(1);
+        $this->assertSame('Hello', $post->fresh()->title);
+    }
+
+    public function test_the_agent_is_told_the_tool_that_the_server_has(): void
+    {
+        $post = Post::create(['title' => 'Hello']);
+        Script::$run = fn () => Post::query()->find($post->id)->update(['title' => 'New']);
+
+        $server = new class(new CheckTransport) extends ReadOnlyServer
+        {
+            protected function boot(): void
+            {
+                $this->tools[] = new #[Name('take_back')] class extends RevertChange {};
+            }
+        };
+
+        $server::tool(Script::class)->assertOk()->assertSee('Use take_back to undo it.');
+    }
+
+    /**
+     * @param  class-string<UndoableServer>  $server
+     * @return list<mixed>
+     */
+    private function toolsOf(string $server): array
+    {
+        return (fn () => $this->tools)->call(new $server(new CheckTransport));
     }
 }

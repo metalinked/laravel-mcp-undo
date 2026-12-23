@@ -19,10 +19,19 @@ trait Undoable
 
         $this->addMethod('tools/call', RecordingCallTool::class);
 
-        foreach ([ListChanges::class, RevertChange::class] as $tool) {
+        foreach ($this->offersUndo() ? [ListChanges::class, RevertChange::class] : [] as $tool) {
             if (! in_array($tool, $this->tools, true)) {
                 $this->tools[] = $tool;
             }
         }
+    }
+
+    /**
+     * Whether the agent gets the two tools. Override it for a server that can be read only.
+     * What the tools write is recorded in any case.
+     */
+    protected function offersUndo(): bool
+    {
+        return true;
     }
 }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `offersUndo()` on the server hides the two tools from the agent, for servers that can be read only.
+- Fixed: the agent was told to use `mcp_undo_revert_change` on servers that do not have it.
 - Fixed: `mcp-undo:check` failed in apps whose `authorizeUsing()` does not allow requests without a user.
 
 ## 0.1.0 - 2026-12-22
