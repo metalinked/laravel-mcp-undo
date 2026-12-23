@@ -335,4 +335,4 @@ If a write was not recorded, or an undo did not leave the database as it was, op
 
 ## License
 
-MIT. See [LICENSE.md](LICENSE.md).
+Made by [Metalinked](https://metalinked.net/en), a web development studio in Barcelona. MIT license, see [LICENSE.md](LICENSE.md).
