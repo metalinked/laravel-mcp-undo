@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-23
 
 - `McpUndo::blockRevertUsing()` refuses undos from one place, with the whole change at hand.
 - `McpUndo::afterReverting()` runs your code when an undo is done. What it writes becomes part of the undo. The README explains why apps with a review status need it.
