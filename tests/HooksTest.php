@@ -6,6 +6,7 @@ use App\Models\Note;
 use Closure;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Metalinked\McpUndo\Exceptions\CannotRevert;
 use Metalinked\McpUndo\Facades\McpUndo;
 use Metalinked\McpUndo\Mcp\Tools\RevertChange;
@@ -166,6 +167,30 @@ class HooksTest extends TestCase
         $this->assertSame([false, false], [$change->wrote($other), $change->wrote(User::create(['name' => 'Ann']))]);
     }
 
+    public function test_what_a_record_had_before_a_change(): void
+    {
+        $post = Post::create(['title' => 'Hello', 'meta' => ['a' => 1]]);
+        $gone = Post::create(['title' => 'Old', 'status' => 'approved']);
+        $note = Note::create(['body' => 'one']);
+
+        $change = $this->change(function () use ($post, $gone) {
+            Post::query()->find($post->id)->update(['title' => 'New', 'meta' => ['a' => 2], 'price' => 5]);
+            Post::query()->find($gone->id)->forceDelete();
+            DB::table('notes')->update(['body' => 'two']);
+            Comment::create(['post_id' => $post->id, 'body' => 'x']);
+        });
+
+        $this->assertSame(['Hello', 'one'], [$change->before($post, 'title'), $change->before($note, 'body')]);
+        $this->assertSame(['Old', 'approved'], [$change->before($gone, 'title'), $change->before($gone, 'status')]);
+        $this->assertSame(['a' => 1], json_decode($change->before($post, 'meta'), true));
+
+        // It was null, it was not written, the record is new, and another record
+        $this->assertNull($change->before($post, 'price'));
+        $this->assertNull($change->before($post, 'status'));
+        $this->assertNull($change->before(Comment::query()->firstOrFail(), 'body'));
+        $this->assertNull($change->before(Post::create(['title' => 'Other']), 'title'));
+    }
+
     public function test_the_records_of_a_change_whose_model_was_removed(): void
     {
         $post = Post::create(['title' => 'Hello']);
@@ -192,6 +217,44 @@ class HooksTest extends TestCase
         $post->update(['status' => 'draft']);
         McpUndo::revert($change);
         $this->assertSame('a', $comment->fresh()->body);
+    }
+
+    public function test_every_reason_to_refuse_counts(): void
+    {
+        $post = Post::create(['title' => 'Hello']);
+        $change = $this->change(fn () => Post::query()->find($post->id)->update(['title' => 'New']));
+        [$first, $second] = ['the first says no.', 'the second says no.'];
+        McpUndo::blockRevertUsing(function () use (&$first) {
+            return $first;
+        });
+        McpUndo::blockRevertUsing(function () use (&$second) {
+            return $second;
+        });
+
+        $this->assertRefused($change, 'the first says no.');
+        $first = null;
+        $this->assertRefused($change, 'the second says no.');
+        $second = null;
+        McpUndo::revert($change);
+        $this->assertSame('Hello', $post->fresh()->title);
+    }
+
+    public function test_all_that_comes_after_an_undo_runs_in_order(): void
+    {
+        $post = Post::create(['title' => 'Hello']);
+        $seen = null;
+        McpUndo::afterReverting(function (Change $undo) {
+            $undo->affectedModels()->each->update(['status' => 'draft again']);
+        });
+        McpUndo::afterReverting(function (Change $undo) use (&$seen, $post) {
+            $seen = $undo->wrote($post, 'status');
+            Comment::create(['post_id' => $post->id, 'body' => 'undone']);
+        });
+
+        $undo = McpUndo::revert($this->change(fn () => Post::query()->find($post->id)->update(['title' => 'New'])))->fresh();
+
+        $this->assertTrue($seen);
+        $this->assertSame([true, true], [$undo->wrote($post, 'status'), $undo->wrote(Comment::query()->firstOrFail())]);
     }
 
     // An approval was given to what the post said then, not to what it says now
@@ -236,14 +299,15 @@ class HooksTest extends TestCase
         $post = Post::create(['title' => 'Hello']);
         $change = $this->change(fn () => Post::query()->find($post->id)->update(['title' => 'New']));
 
-        McpUndo::afterReverting(fn () => throw new CannotRevert('The menu would be left without a price.'));
-        $this->assertRefused($change, 'without a price');
-
-        McpUndo::afterReverting(function () {
+        $failure = new CannotRevert('The menu would be left without a price.');
+        McpUndo::afterReverting(function () use (&$failure) {
             Comment::create(['post_id' => 1, 'body' => 'undone']);
 
-            throw new RuntimeException('boom');
+            throw $failure;
         });
+        $this->assertRefused($change, 'without a price');
+
+        $failure = new RuntimeException('boom');
 
         try {
             McpUndo::revert($change);
@@ -253,5 +317,53 @@ class HooksTest extends TestCase
         }
 
         $this->assertSame(['New', 0, 1], [$post->fresh()->title, Comment::count(), Change::count()]);
+    }
+
+    /**
+     * A note whose body is the path of its file, and a tool that replaces it.
+     */
+    private function replaceFile(Closure $delete): Change
+    {
+        Storage::fake('files');
+        Storage::disk('files')->put('old.pdf', 'old');
+        Storage::disk('files')->put('new.pdf', 'new');
+        Note::updated(fn (Note $note) => $note->wasChanged('body') && $delete($note->getOriginal('body')));
+        Note::create(['body' => 'old.pdf']);
+
+        return $this->change(fn () => Note::query()->find(1)->update(['body' => 'new.pdf']));
+    }
+
+    // The README has these two as the way to handle files
+    public function test_an_undo_that_would_lose_a_file_can_be_refused(): void
+    {
+        McpUndo::blockRevertUsing(fn (Change $change) => $change->affectedModels()
+            ->contains(fn ($record) => $record instanceof Note && $change->before($record, 'body')) ? 'its old file was deleted.' : null);
+
+        $change = $this->replaceFile(fn (string $path) => Storage::disk('files')->delete($path));
+
+        $this->assertRefused($change, 'its old file was deleted.');
+        $this->assertSame(['new.pdf'], Storage::disk('files')->allFiles());
+
+        // Another column, and a new record
+        McpUndo::revert($this->change(fn () => Note::query()->find(1)->update(['post_id' => Post::create(['title' => 'Hello'])->id])));
+        McpUndo::revert($this->change(fn () => Note::create(['body' => 'other.pdf'])));
+        $this->assertSame(['new.pdf'], Note::query()->pluck('body')->all());
+    }
+
+    public function test_a_file_deleted_after_the_commit_is_kept_when_the_undo_fails(): void
+    {
+        $change = $this->replaceFile(fn (string $path) => DB::afterCommit(fn () => Storage::disk('files')->delete($path)));
+        $this->assertSame(['new.pdf'], Storage::disk('files')->allFiles());
+
+        $fail = true;
+        McpUndo::afterReverting(function () use (&$fail) {
+            $fail && throw new CannotRevert('Not now.');
+        });
+        $this->assertRefused($change, 'Not now.');
+        $this->assertSame(['new.pdf'], Storage::disk('files')->allFiles());
+
+        $fail = false;
+        McpUndo::revert($change);
+        $this->assertSame([], Storage::disk('files')->allFiles());
     }
 }

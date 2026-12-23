@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `$change->before($record, 'path')` gives the value that a column had before the change.
+- `blockRevertUsing()` and `afterReverting()` can be called more than once. Before, the last call replaced the others without any warning.
+- The tables that the package skips are no longer in the config. `ignore_tables` is only for yours, and a config published before works as it is. If you had taken a table out of that list to have it recorded, add it to the new `record_tables`.
+- The README warns about models that delete files in their events, since an undo can delete a file in use, and shows how to avoid it.
+
 ## 0.2.1 - 2026-12-23
 
 - Fixed: on a server with its own `__construct()`, nothing was recorded and the two tools did not show up, without any error.

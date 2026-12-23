@@ -103,6 +103,21 @@ class Change extends Model
     }
 
     /**
+     * What this column of the record had before the change, as the database holds it, without
+     * casts. Null when the change did not write the column, or created the record.
+     */
+    public function before(Model $record, string $column): mixed
+    {
+        foreach ($this->readable() as $entry) {
+            if ($entry->isAbout($record)) {
+                return $entry->data['before'][$column] ?? null;
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * @return list<Entry> Those whose model is still in the application
      */
     private function readable(): array

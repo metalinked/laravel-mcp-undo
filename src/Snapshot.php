@@ -15,6 +15,14 @@ use ReflectionNamedType;
  */
 class Snapshot
 {
+    // Here and not in the config, so that an application with the config published gets the new ones
+    private const IGNORED_TABLES = [
+        'activity_log', 'audits', 'authentication_log', 'pulse_aggregates', 'pulse_entries', 'pulse_values', 'revisions',
+        'cache', 'cache_locks', 'failed_jobs', 'job_batches', 'jobs', 'migrations',
+        'oauth_access_tokens', 'oauth_refresh_tokens', 'personal_access_tokens', 'sessions',
+        'telescope_entries', 'telescope_entries_tags', 'telescope_monitoring',
+    ];
+
     /**
      * The model's relation methods of the given kinds, found by their return type.
      *
@@ -35,13 +43,18 @@ class Snapshot
         return array_values(array_map(fn (ReflectionMethod $method) => $method->getName(), $methods));
     }
 
-    // Tables that Laravel and its packages write on their own
+    // Tables that Laravel and its packages write on their own, and those of the application's config
     public static function isIgnoredTable(string $table): bool
     {
         $table = substr($table, (int) strrpos('.'.$table, '.'));
 
         // Emptying a table on SQLite also resets its counter
-        return str_starts_with($table, 'sqlite_') || in_array($table, [(new Change)->getTable(), ...config('mcp-undo.ignore_tables', []), config('activitylog.table_name')], true);
+        if (str_starts_with($table, 'sqlite_') || $table === (new Change)->getTable()) {
+            return true;
+        }
+
+        return in_array($table, [...self::IGNORED_TABLES, ...config('mcp-undo.ignore_tables', []), config('activitylog.table_name')], true)
+            && ! in_array($table, config('mcp-undo.record_tables', []), true);
     }
 
     /**

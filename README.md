@@ -11,7 +11,7 @@ When an agent writes to your database through [laravel/mcp](https://github.com/l
 
 ![Animation: an agent puts three offers on a home page and the second one is undone. Then it lowers a price, a colleague edits it, and the undo is refused.](https://raw.githubusercontent.com/metalinked/laravel-mcp-undo/main/art/demo.gif)
 
-It undoes database changes only. Files, calls to other services and emails already sent are not undone.
+It undoes database changes only. Files, calls to other services and emails already sent are not undone. If your models delete files when a record changes, read [Files](#files) first: an undo can delete one that is in use.
 
 This is an early version (0.x). If an undo does something you did not expect, please [open an issue](https://github.com/metalinked/laravel-mcp-undo/issues).
 
@@ -58,7 +58,7 @@ What a tool call writes to the database through Laravel. One tool call is one ch
 - What the database does on its own through foreign keys: `cascadeOnDelete()` and `nullOnDelete()`.
 - What your observers and listeners write.
 
-Tables that Laravel and common packages write on their own are skipped: sessions, cache, jobs, tokens and activity or audit logs. If your app keeps its own log of activity, add its table to `ignore_tables` in the config, or an undo will take its rows back too.
+Tables that Laravel and common packages write on their own are skipped: sessions, cache, jobs, tokens and activity or audit logs. If your app keeps its own log of activity, add its table to `ignore_tables` in the config, or an undo will take its rows back too. If one of the skipped names, such as `revisions`, is a table with content of yours, add it to `record_tables`.
 
 A few statements cannot be recorded. The agent is told, with the table when it is known, a warning is logged, and the whole call cannot be undone, so nothing is left half undone:
 
@@ -158,6 +158,38 @@ An undo is refused when:
 
 Each undo is logged as a change too, with the user who asked for it.
 
+Your model events run during an undo, to keep caches and search indexes up to date. What your observers and listeners write to the database at that moment is taken back, so they need no check of their own. The exception is what they write to skipped tables, such as an activity log: it stays. Emails and notifications [are stopped](#emails-and-notifications). Files and calls to other services are up to you.
+
+## Files
+
+Many apps delete the old file in an `updated` event when a record gets a new one. That event runs during the undo too. The record points again at the old file, which is gone, and the event deletes the new one. Both are lost.
+
+Refuse those undos in a service provider:
+
+```php
+McpUndo::blockRevertUsing(function (Change $change) {
+    $lost = $change->affectedModels()->contains(
+        fn ($record) => $record instanceof Document && $change->before($record, 'path')
+    );
+
+    return $lost ? 'the file it had before has been deleted.' : null;
+});
+```
+
+`$change->before($record, 'path')` is the path that the record had before the change. It is null if the change did not write that column or created the record, and then the undo goes ahead.
+
+An undo can also fail after the event has run. The database goes back, but a deleted file does not. Delete files only once the transaction is committed:
+
+```php
+static::updated(function (Document $document) {
+    $old = $document->getOriginal('path');
+
+    if ($old && $document->wasChanged('path')) {
+        DB::afterCommit(fn () => Storage::delete($old));
+    }
+});
+```
+
 ## Creations
 
 Undoing a creation deletes the record. That is refused when other records point at it, such as the comments somebody added to a new post, so their work is not lost. The package looks at the database's foreign keys and at the model's `hasOne`, `hasMany`, `morphMany` and `belongsToMany` relations (with a declared return type). Records created by the same change are undone first and do not count.
@@ -207,7 +239,9 @@ McpUndo::blockRevertUsing(function (Change $change) {
 });
 ```
 
-`$change->affectedModels()` has the models that the change wrote, as they are now, or as they were if they have been deleted. A record whose tags changed is there too. Rows of a table without a model are not. `$change->wrote($record, 'status')` tells whether the change wrote that column.
+`$change->affectedModels()` has the models that the change wrote, as they are now, or as they were if they have been deleted. A record whose tags changed is there too. Rows of a table without a model are not. `$change->wrote($record, 'status')` tells whether the change wrote that column, and `$change->before($record, 'status')` what it had before, as the database holds it, without casts.
+
+You can call `blockRevertUsing()` more than once, for example from several modules. The first one that gives a reason refuses the undo.
 
 ## After an undo
 
@@ -225,7 +259,7 @@ McpUndo::afterReverting(function (Change $undo, Change $original) {
 });
 ```
 
-What it writes to the database becomes part of the undo, so the agent is told how the records ended up. It runs inside the transaction of the undo. If it fails, nothing is undone, and it can throw `CannotRevert` to refuse. After a deadlock it runs again, so leave calls to other services for `DB::afterCommit()`.
+What it writes to the database becomes part of the undo, so the agent is told how the records ended up. It runs inside the transaction of the undo. If it fails, nothing is undone, and it can throw `CannotRevert` to refuse. After a deadlock it runs again, so leave calls to other services for `DB::afterCommit()`. If you call `afterReverting()` more than once, everything runs, in the same order.
 
 ## Servers that can be read only
 
@@ -247,7 +281,7 @@ The agent does not get the two tools. Whatever the other tools write is still re
 
 ## Emails and notifications
 
-Your model events run during an undo, to keep caches and search indexes up to date. What they write to the database is taken back. Emails and notifications that they send through Laravel are stopped, also when they go through a queue. To send them anyway, set `send_messages` to `true` in the config.
+Emails and notifications that your model events send through Laravel during an undo are stopped, also when they go through a queue. To send them anyway, set `send_messages` to `true` in the config.
 
 The package cannot stop a listener that calls another service directly. Check it there:
 
@@ -318,7 +352,7 @@ A short edit takes about 0.8 KB on MySQL, so 10,000 of them take about 8 MB. Edi
 php artisan vendor:publish --tag=mcp-undo-config
 ```
 
-It sets the table name, how long changes are kept, whether they are encrypted, how many rows can be recorded, the models that can be deleted even when used, whether an undo can send emails, the tables to ignore, the columns to ignore (such as view counters) and the columns to hide from the agent.
+It sets the table name, how long changes are kept, whether they are encrypted, how many rows can be recorded, the models that can be deleted even when used, whether an undo can send emails, the tables to ignore or to record, the columns to ignore (such as view counters) and the columns to hide from the agent.
 
 ## Limitations
 

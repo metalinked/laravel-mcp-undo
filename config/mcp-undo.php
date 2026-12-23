@@ -18,16 +18,17 @@ return [
     'ignore' => [],
 
     /*
-     * Tables that automatic recording neither records nor warns about: the
-     * ones Laravel and its packages write on their own, activity logs included, so
-     * that an undo never erases history.
+     * Tables of yours that are neither recorded nor warned about, such as your own
+     * activity log, so that an undo never erases history. The ones that Laravel and
+     * common packages write on their own are always skipped, and need not be here.
      */
-    'ignore_tables' => [
-        'activity_log', 'audits', 'authentication_log', 'pulse_aggregates', 'pulse_entries', 'pulse_values', 'revisions',
-        'cache', 'cache_locks', 'failed_jobs', 'job_batches', 'jobs', 'migrations',
-        'oauth_access_tokens', 'oauth_refresh_tokens', 'personal_access_tokens', 'sessions',
-        'telescope_entries', 'telescope_entries_tags', 'telescope_monitoring',
-    ],
+    'ignore_tables' => [],
+
+    /*
+     * Tables to record even though the package skips their name, for example if
+     * "revisions" or "jobs" holds content of your application.
+     */
+    'record_tables' => [],
 
     /*
      * An undo runs your model events, so a listener could send an email or a

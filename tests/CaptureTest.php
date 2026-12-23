@@ -346,6 +346,29 @@ class CaptureTest extends TestCase
         $this->assertSame([0, 1], [Post::count(), Activity::count()]);
     }
 
+    // Whatever the application has in its config, published with an older version or not
+    public function test_the_tables_of_the_application_are_ignored_on_top_of_the_usual_ones(): void
+    {
+        config(['mcp-undo.ignore_tables' => ['notes']]);
+
+        $this->runTool(function () {
+            DB::table('notes')->insert(['body' => 'mine']);
+            DB::table('activity_log')->insert(['subject_type' => 'post', 'subject_id' => 1]);
+        })->assertOk()->assertDontSee('ecorded');
+
+        $this->assertSame(0, Change::count());
+    }
+
+    public function test_a_table_with_the_name_of_an_ignored_one_can_be_recorded(): void
+    {
+        config(['mcp-undo.record_tables' => ['activity_log', 'mcp_undo_changes']]);
+
+        $this->runTool(fn () => DB::table('activity_log')->insert(['subject_type' => 'post', 'subject_id' => 1]))->assertSee('Recorded as change');
+        McpUndo::revert(Change::sole());
+
+        $this->assertSame([0, 2], [DB::table('activity_log')->count(), Change::count()]);
+    }
+
     public function test_listeners_do_not_pile_up_with_a_new_instance_per_request(): void
     {
         $count = fn () => [

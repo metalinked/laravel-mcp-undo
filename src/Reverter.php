@@ -28,9 +28,9 @@ class Reverter
     private References $references;
 
     /**
-     * @param  (Closure(Change): ?string)|null  $blocker  The application's own reasons to refuse
+     * @param  list<Closure(Change): ?string>  $blockers  The application's own reasons to refuse
      */
-    public function __construct(private Change $change, private Capture $capture, private ?Access $access = null, private ?Closure $blocker = null)
+    public function __construct(private Change $change, private Capture $capture, private ?Access $access = null, private array $blockers = [])
     {
         $this->entries = array_map(fn (array $entry) => new Entry($entry), $change->entries);
     }
@@ -291,8 +291,10 @@ class Reverter
             }
         }
 
-        if ($this->blocker && $reason = ($this->blocker)($change)) {
-            throw new CannotRevert("Change #{$change->id} cannot be undone: {$reason}");
+        foreach ($this->blockers as $blocker) {
+            if ($reason = $blocker($change)) {
+                throw new CannotRevert("Change #{$change->id} cannot be undone: {$reason}");
+            }
         }
     }
 

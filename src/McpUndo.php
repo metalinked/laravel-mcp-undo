@@ -23,9 +23,11 @@ class McpUndo
 
     private ?Closure $clientResolver = null;
 
-    private ?Closure $blocker = null;
+    /** @var list<Closure(Change): ?string> */
+    private array $blockers = [];
 
-    private ?Closure $afterReverting = null;
+    /** @var list<Closure(Change, Change): mixed> */
+    private array $afterReverting = [];
 
     /**
      * Run the callback inside a transaction and log everything it writes.
@@ -109,7 +111,7 @@ class McpUndo
             }
 
             try {
-                $entries = (new Reverter($log, app(Capture::class), $authorize && $user ? new Access($user) : null, $this->blocker))->revert();
+                $entries = (new Reverter($log, app(Capture::class), $authorize && $user ? new Access($user) : null, $this->blockers))->revert();
             } catch (DecryptException $e) {
                 throw new CannotRevert("Change #{$log->id} cannot be undone: it was encrypted with another application key.", previous: $e);
             } catch (QueryException $e) {
@@ -136,8 +138,8 @@ class McpUndo
 
             $log->update(['reverted_by_id' => $undo->id]);
 
-            if ($this->afterReverting) {
-                $this->finishReverting($this->afterReverting, $undo, $log);
+            foreach ($this->afterReverting as $callback) {
+                $this->finishReverting($callback, $undo, $log);
             }
 
             return $undo;
@@ -196,24 +198,26 @@ class McpUndo
 
     /**
      * Refuse the undo of a change, whatever it wrote and however. The callback gets the change
-     * and returns the reason, or null to let it be undone.
+     * and returns the reason, or null to let it be undone. Each call adds one more, and the
+     * first reason is enough.
      *
      * @param  Closure(Change): ?string  $callback
      */
     public function blockRevertUsing(Closure $callback): void
     {
-        $this->blocker = $callback;
+        $this->blockers[] = $callback;
     }
 
     /**
      * Run something when an undo is done, before its transaction is committed. The callback
-     * gets the undo and the change it undid, and what it writes becomes part of the undo.
+     * gets the undo and the change it undid, and what it writes becomes part of the undo. Each
+     * call adds one more. They run in order, and see what the ones before wrote.
      *
      * @param  Closure(Change, Change): mixed  $callback
      */
     public function afterReverting(Closure $callback): void
     {
-        $this->afterReverting = $callback;
+        $this->afterReverting[] = $callback;
     }
 
     private function finishReverting(Closure $callback, Change $undo, Change $original): void
@@ -227,7 +231,7 @@ class McpUndo
         }
 
         if ($unrecorded = $tracker->unrecorded()) {
-            $undo->unrecorded = $unrecorded;
+            $undo->unrecorded = [...$undo->unrecorded ?? [], ...$unrecorded];
         }
 
         $undo->save();
