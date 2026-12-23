@@ -193,13 +193,16 @@ When the rule is about more than one model, write it once in a service provider:
 
 ```php
 use Metalinked\McpUndo\Facades\McpUndo;
+use Metalinked\McpUndo\Models\Change;
 
 McpUndo::blockRevertUsing(function (Change $change) {
-    $published = $change->affectedModels()->contains(
-        fn ($record) => ($record instanceof Section ? $record->page : $record)?->status === 'published'
-    );
+    $pages = $change->affectedModels()->map(fn ($record) => match (true) {
+        $record instanceof Page => $record,
+        $record instanceof Section => $record->page,
+        default => null,
+    });
 
-    return $published ? 'the page is already published.' : null;
+    return $pages->contains('status', 'published') ? 'the page is already published.' : null;
 });
 ```
 
@@ -234,7 +237,7 @@ class AppServer extends Server
 
     protected function offersUndo(): bool
     {
-        return config('mcp.write');
+        return (bool) config('mcp.write');
     }
 }
 ```
@@ -261,7 +264,7 @@ By default each user sees and undoes only their own changes. To let admins see e
 
 ```php
 McpUndo::authorizeUsing(
-    fn (?User $user, Change $change) => $user?->is_admin || $change->user_id === (string) $user?->id
+    fn (?User $user, Change $change) => $user?->is_admin || $change->user_id === ($user ? (string) $user->id : null)
 );
 ```
 
