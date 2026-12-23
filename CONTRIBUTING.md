@@ -15,5 +15,6 @@ composer analyse
 - A new way of writing goes first into `writes()` in `tests/RoundTripTest.php`. It compares the whole database before the tool and after the undo.
 - A write that cannot be recorded has to be reported to the agent. Doing nothing in silence is a bug.
 - Recording can never change what the tool of the application does.
-- The tests also run on MySQL and PostgreSQL in GitHub Actions. The README says how to run them there on your machine.
+- The tests use SQLite in memory and also run on MySQL and PostgreSQL in GitHub Actions. To run them there on your machine, set `DB_CONNECTION` and the other `DB_*` variables to a database whose name ends in `_test`: the tests drop its tables.
+- `composer test-hard` mixes writes at random, makes the package fail on purpose and runs several processes at once. It takes about a minute.
 - If the behaviour changes, update the README and the changelog in the same pull request.

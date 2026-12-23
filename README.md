@@ -9,16 +9,15 @@ Undo what an AI agent changed in your Laravel app.
 
 When an agent writes to your database through [laravel/mcp](https://github.com/laravel/mcp), this package keeps the values from before and after. The agent, or you, can then put them back. If somebody edited those records in the meantime, the undo is refused, so newer work is never overwritten.
 
-```text
-You:    Put the three spring offers on the home page.
-Agent:  Done (update_post, changes #41 to #43).
-You:    No, undo the second one.
-Agent:  [mcp_undo_revert_change 42] Undone. The post is back to how it was.
-```
+![Animation: an agent puts three offers on a home page and the second one is undone. Then it lowers a price, a colleague edits it, and the undo is refused.](https://raw.githubusercontent.com/metalinked/laravel-mcp-undo/main/art/demo.gif)
+
+It undoes database changes only. Files, calls to other services and emails already sent are not undone.
+
+This is an early version (0.x). If an undo does something you did not expect, please [open an issue](https://github.com/metalinked/laravel-mcp-undo/issues).
 
 ## Requirements
 
-PHP 8.2 or later, Laravel 12 or 13, and `laravel/mcp` 1.1 or later. SQLite, MySQL and PostgreSQL.
+PHP 8.2 or later with the `zlib` extension, Laravel 12.41 or later (13 included) and `laravel/mcp` 1.1 or later. SQLite, MySQL or PostgreSQL.
 
 ## Installation
 
@@ -29,7 +28,7 @@ composer require metalinked/laravel-mcp-undo
 php artisan migrate
 ```
 
-Add one line to your MCP server:
+Add the `Undoable` trait to your MCP server:
 
 ```php
 use Metalinked\McpUndo\Mcp\Concerns\Undoable;
@@ -46,13 +45,11 @@ class AppServer extends Server
 
 Your tools stay as they are. The server now records what they write and has two more tools, `mcp_undo_list_changes` and `mcp_undo_revert_change`. The prefix keeps them apart from your own. After a write, the agent is told the change number.
 
-To check that it works in your app, run `php artisan mcp-undo:check`.
-
 If your server already has its own tools to list or undo changes, remove them from `$tools`, and from its instructions if they are named there. With both, the agent may pick either one, and an undo made with yours is not marked as undone in this log. Add the table of your old log to `ignore_tables` too.
 
 ## What gets recorded
 
-Everything a tool call writes to the database, however it writes it. One tool call is one change.
+What a tool call writes to the database through Laravel. One tool call is one change.
 
 - Eloquent models, with or without events: `save()`, `saveQuietly()`, `withoutEvents()`, soft deletes and restores.
 - Mass writes: `Post::where(...)->update(...)`, `$post->comments()->delete()`, `insert()`, `upsert()`, `increment()`, `truncate()`.
@@ -63,7 +60,7 @@ Everything a tool call writes to the database, however it writes it. One tool ca
 
 Tables that Laravel and common packages write on their own are skipped: sessions, cache, jobs, tokens and activity or audit logs. If your app keeps its own log of activity, add its table to `ignore_tables` in the config, or an undo will take its rows back too.
 
-A few statements cannot be recorded. The agent is told which tables they wrote, a warning is logged, and that change cannot be undone, so nothing is left half undone:
+A few statements cannot be recorded. The agent is told, with the table when it is known, a warning is logged, and the whole call cannot be undone, so nothing is left half undone:
 
 - one statement that writes more than 1,000 rows, or a call that writes more than 10,000 (`max_rows` and `max_rows_per_call` in the config)
 - `insertUsing()`, and SQL written by hand with joins, `on duplicate key` or `with`
@@ -71,15 +68,15 @@ A few statements cannot be recorded. The agent is told which tables they wrote, 
 - tables with invisible columns on MySQL, or with blobs as keys on SQLite
 - changes to the schema
 
-## After updating Laravel
+## Checking that it works
 
-The package relies on how Laravel and `laravel/mcp` work inside. To check that it still records and undoes with the versions you have installed:
+The package relies on how Laravel and `laravel/mcp` work inside. To check that it records and undoes with the versions you have installed, now and after updating them:
 
 ```bash
 php artisan mcp-undo:check
 ```
 
-It runs a tool call and its undo against a database in memory. Yours is only used for the log entry, which is rolled back. It needs the `pdo_sqlite` extension. The command fails if something is wrong, so you can also run it in your CI or when you deploy.
+It runs a tool call of its own, not one of your server, and its undo against a database in memory. Yours is only used for the log entry, which is rolled back. It needs the `pdo_sqlite` extension. The command fails if something is wrong, so you can also run it in your CI or when you deploy.
 
 ## Recording by hand
 
@@ -119,6 +116,8 @@ Everything the callback writes is recorded, with these methods or without them. 
 | `sync($post, 'tags', $ids)` | `sync()` on a many-to-many relation |
 | `pivot($post, 'tags', fn ($tags) => $tags->attach($id))` | Anything else on the relation |
 
+## From your code and the terminal
+
 Outside MCP (a job, an AI feature that calls Eloquent directly), use the facade:
 
 ```php
@@ -129,7 +128,7 @@ $change = McpUndo::record('nightly-cleanup', fn ($changes) => $changes->delete($
 McpUndo::revert($change);
 ```
 
-You can also undo from the terminal:
+From the terminal:
 
 ```bash
 php artisan mcp-undo:list
@@ -151,11 +150,13 @@ An undo is refused when:
 - a column the change wrote has a different value now
 - a row of a relation was edited, or one it removed was added again. Rows that others added are kept
 - a record it touched is gone, or a record it deleted exists again
+- it was already undone, or it is an undo itself
+- some of its writes could not be recorded
 - the database rejects the old values, for example because a unique value has been taken
 - a record it created is used by others now
 - your application says so (see below)
 
-Each undo is logged as a change too, with the user who asked for it. An undo cannot itself be undone.
+Each undo is logged as a change too, with the user who asked for it.
 
 ## Creations
 
@@ -246,7 +247,7 @@ The agent does not get the two tools. Whatever the other tools write is still re
 
 ## Emails and notifications
 
-Your model events run during an undo, to keep caches and search indexes up to date. Emails and notifications that they send through Laravel are stopped, also when they go through a queue. To send them anyway, set `send_messages` to `true` in the config.
+Your model events run during an undo, to keep caches and search indexes up to date. What they write to the database is taken back. Emails and notifications that they send through Laravel are stopped, also when they go through a queue. To send them anyway, set `send_messages` to `true` in the config.
 
 The package cannot stop a listener that calls another service directly. Check it there:
 
@@ -260,7 +261,7 @@ It is also true in the queued jobs that come out of an undo.
 
 ## Who can see and undo
 
-By default each user sees and undoes only their own changes. To let admins see everything:
+By default each user sees and undoes only their own changes. To let admins see everything, add this to a service provider:
 
 ```php
 McpUndo::authorizeUsing(
@@ -276,7 +277,7 @@ This works for models with a policy or a global scope. For the rest, and for the
 
 `McpUndo::revert()` called from your own code asks nothing. Pass `authorize: true` and the user to check as above.
 
-To record which AI client made each change:
+To record which AI client made each change, for example with Laravel Passport:
 
 ```php
 McpUndo::resolveClientUsing(fn (?User $user) => $user?->token()?->client?->name);
@@ -294,7 +295,7 @@ If you change `APP_KEY`, keep the old one in `APP_PREVIOUS_KEYS`, or the changes
 
 30 days. Set `MCP_UNDO_KEEP_DAYS` in your `.env`, or `keep_days` in the config, to keep them longer or shorter. `null` keeps them forever.
 
-Old changes are deleted once a day if your app runs Laravel's scheduler. If it doesn't, each new change deletes up to 100 old ones, so the table does not keep growing. To clean it yourself:
+Old changes are deleted once a day by Laravel's scheduler. Each new change also deletes up to 100 of them, so the table does not keep growing where the scheduler does not run. To clean it yourself:
 
 ```bash
 php artisan mcp-undo:prune
@@ -309,7 +310,7 @@ A short edit takes about 0.8 KB on MySQL, so 10,000 of them take about 8 MB. Edi
 - A deadlock is passed on to your application, so `DB::transaction(..., attempts: 3)` tries again as usual.
 - An undo is a single transaction: everything goes back or nothing does.
 - The tests compare the whole database before the tool and after the undo, for about 70 ways of writing, on the three databases. A second suite mixes them at random, makes the package fail on purpose and runs several processes at once.
-- Recording reads the rows before and after each write. On a local MySQL, an update takes between 3 and 7 ms more.
+- Recording reads the rows before and after each write. On a local MySQL, a tool call with one update takes between 1.5 and 7 ms more, depending on the setup.
 
 ## Configuration
 
@@ -317,25 +318,16 @@ A short edit takes about 0.8 KB on MySQL, so 10,000 of them take about 8 MB. Edi
 php artisan vendor:publish --tag=mcp-undo-config
 ```
 
-It sets the table name, how long changes are kept, whether they are encrypted, how many rows a call can write, the models that can be deleted even when used, whether an undo can send emails, the tables to ignore, the columns to ignore (such as view counters) and the columns to hide from the agent.
+It sets the table name, how long changes are kept, whether they are encrypted, how many rows can be recorded, the models that can be deleted even when used, whether an undo can send emails, the tables to ignore, the columns to ignore (such as view counters) and the columns to hide from the agent.
 
 ## Limitations
 
-- Files, external APIs, mail already sent and jobs that write later are not undone. Neither is what a database trigger writes.
-- Model events run during an undo. What they write to the database is taken back and their emails are stopped, but calls to other services are up to you (see above).
+- Jobs that write later and what a database trigger writes are not undone.
+- A write made straight on the PDO object (`DB::getPdo()`) is not seen: it is not recorded and there is no warning.
 - `created_at` and `updated_at` are not compared, and an updated row keeps its latest `updated_at`.
 - Undoing the creation of a model with soft deletes leaves it in the trash.
 - Tested on SQLite, MySQL 8.0 and PostgreSQL 17. MariaDB and SQL Server have not been tested.
 - The log and your models must use the same database connection, or the transaction will not cover both.
-
-## Testing
-
-```bash
-composer test
-composer test-hard # random mixes, failures and concurrency, about a minute
-```
-
-They use SQLite in memory. For MySQL or PostgreSQL, set `DB_CONNECTION` and the other `DB_*` variables to a database whose name ends in `_test`: the tests drop its tables.
 
 ## Reporting a problem
 
