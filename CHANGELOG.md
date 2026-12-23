@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1 - 2026-12-23
+
+- Fixed: on a server with its own `__construct()`, nothing was recorded and the two tools did not show up, without any error.
+- The README is more exact about the requirements, what is recorded and when an undo is refused.
+
 ## 0.2.0 - 2026-12-23
 
 - `McpUndo::blockRevertUsing()` refuses undos from one place, with the whole change at hand.
