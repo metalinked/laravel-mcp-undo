@@ -2,6 +2,7 @@
 
 namespace Metalinked\McpUndo\Mcp\Concerns;
 
+use Metalinked\McpUndo\Mcp\DescribingListTools;
 use Metalinked\McpUndo\Mcp\RecordingCallTool;
 use Metalinked\McpUndo\Mcp\Tools\ListChanges;
 use Metalinked\McpUndo\Mcp\Tools\RevertChange;
@@ -16,6 +17,7 @@ trait Undoable
     public function start(): void
     {
         $this->addMethod('tools/call', RecordingCallTool::class);
+        $this->addMethod('tools/list', DescribingListTools::class);
 
         foreach ($this->offersUndo() ? [ListChanges::class, RevertChange::class] : [] as $tool) {
             if (! in_array($tool, $this->tools, true)) {

@@ -20,7 +20,7 @@ class Reverter
     use DetectsConcurrencyErrors;
 
     /** @var list<Entry> */
-    private array $entries;
+    public readonly array $entries;
 
     /** @var array<string, true> Ids of the rows this undo deletes */
     private array $leaving = [];
@@ -29,9 +29,15 @@ class Reverter
 
     /**
      * @param  list<Closure(Change): ?string>  $blockers  The application's own reasons to refuse
+     * @param  Closure(Change): bool|null  $visible  Which other changes can be named to the user. Null for all
      */
-    public function __construct(private Change $change, private Capture $capture, private ?Access $access = null, private array $blockers = [])
-    {
+    public function __construct(
+        public readonly Change $change,
+        private Capture $capture,
+        private ?Access $access = null,
+        private array $blockers = [],
+        private ?Closure $visible = null,
+    ) {
         $this->entries = array_map(fn (array $entry) => new Entry($entry), $change->entries);
     }
 
@@ -41,11 +47,7 @@ class Reverter
     public function revert(): array
     {
         $this->assertAllowed();
-        $this->access?->assertAllowed($this->entries);
-
-        if ($conflicts = $this->conflicts()) {
-            throw new CannotRevert("Change #{$this->change->id} was edited afterwards, so undoing it would overwrite newer work (".implode('; ', $conflicts).'). Change it by hand instead.');
-        }
+        $this->assertNotEdited();
 
         $this->noteLeaving();
         $pending = $this->undoAll(array_reverse($this->entries));
@@ -267,7 +269,7 @@ class Reverter
         $this->references = new References($keys);
     }
 
-    private function assertAllowed(): void
+    public function assertAllowed(): void
     {
         $change = $this->change;
 
@@ -296,16 +298,45 @@ class Reverter
                 throw new CannotRevert("Change #{$change->id} cannot be undone: {$reason}");
             }
         }
+
+        $this->access?->assertAllowed($this->entries);
+    }
+
+    private function assertNotEdited(): void
+    {
+        ['deleted' => $deleted, 'overwritten' => $overwritten] = $this->conflicts();
+
+        if (! $conflicts = [...$deleted, ...$overwritten]) {
+            return;
+        }
+
+        $harm = implode(' and ', array_filter([
+            $deleted ? 'delete what it created, later edits included' : null,
+            $overwritten ? 'overwrite newer work' : null,
+        ]));
+
+        $reverter = fn (Change $change) => new self($change, $this->capture, $this->access, $this->blockers, $this->visible);
+        $first = array_map(fn (int $id) => "#$id", (new LaterChanges($this, $reverter, $this->visible ?? fn () => true))->toUndoFirst());
+        $last = array_pop($first);
+
+        $advice = match (true) {
+            $last === null => 'Change it by hand instead.',
+            $first === [] => "Undo change {$last} first, if the user wants to lose it too.",
+            default => 'Undo changes '.implode(', ', $first)." and {$last} first, in that order, if the user wants to lose them too.",
+        };
+
+        throw new CannotRevert("Change #{$this->change->id} was edited afterwards, so undoing it would {$harm} (".implode('; ', $conflicts)."). {$advice}");
     }
 
     /**
-     * What differs from how the change left things, as "Model #id: columns".
+     * What differs from how the change left things, as "Model #id: columns", by what the
+     * undo would do with it.
      *
-     * @return list<string>
+     * @return array{deleted: list<string>, overwritten: list<string>}
      */
     private function conflicts(): array
     {
-        $conflicts = [];
+        $conflicts = $deleted = [];
 
         foreach ($this->entries as $entry) {
             if ($entry->isKeyless()) {
@@ -319,22 +350,28 @@ class Reverter
             } elseif ($entry->isRemoval()) {
                 $conflicts[] = $entry->label().' exists again';
             } elseif ($changed = Snapshot::differences($entry->data['after'], $current, Snapshot::ignored($entry->model))) {
-                $conflicts[] = $entry->label().': '.implode(', ', $changed);
+                $label = $entry->label().': '.implode(', ', $changed);
+                $entry->isCreation() ? $deleted[] = $label : $conflicts[] = $label;
             }
 
-            if ($this->isLinkedAgain($entry)) {
+            if ($this->linkedAgain($entry)) {
                 $conflicts[] = $entry->label().' was added again';
             }
         }
 
-        return array_values(array_unique($conflicts));
+        return ['deleted' => array_values(array_unique($deleted)), 'overwritten' => array_values(array_unique($conflicts))];
     }
 
-    // Many pivot tables have no unique index, so putting a row back could link the same two twice
-    private function isLinkedAgain(Entry $entry): bool
+    /**
+     * Rows that link again what this one had unlinked. Many pivot tables have no unique index, so
+     * putting it back could link the same two twice.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function linkedAgain(Entry $entry): array
     {
         if (! $entry->isRemoval() || ! isset($entry->data['relation'])) {
-            return false;
+            return [];
         }
 
         $link = array_intersect_key($entry->data['before'], array_flip($entry->data['relation']['columns']));
@@ -353,7 +390,7 @@ class Reverter
             }
         }
 
-        return $rows !== [];
+        return array_values($rows);
     }
 
     private function assertUnused(Entry $entry, array $current): void

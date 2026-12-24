@@ -47,6 +47,18 @@ Your tools stay as they are. The server now records what they write and has two 
 
 If your server already has its own tools to list or undo changes, remove them from `$tools`, and from its instructions if they are named there. With both, the agent may pick either one, and an undo made with yours is not marked as undone in this log. Add the table of your old log to `ignore_tables` too.
 
+## What the agent gets
+
+After a write, a text that follows the answer of the tool: "Recorded as change #42. Use mcp_undo_revert_change to undo it." If the tool answers with structured content, the same text is there too, as `mcp_undo`, because some clients give the agent nothing else:
+
+```json
+{"post": {"id": 1}, "mcp_undo": "Recorded as change #42. Use mcp_undo_revert_change to undo it."}
+```
+
+If the tool has an `outputSchema()`, the client receives it with that key added, as an optional one. If your tests compare the whole structured content of a tool that writes, add the key there.
+
+`mcp_undo_list_changes` gives the latest changes with the values before and after. Values of more than 200 characters are shortened to the part that changed, with their real length in `shortened`, and so are those in the answer of an undo. To read the values of one change whole, the agent passes its `id`. The log always keeps them whole, and that is what an undo restores.
+
 ## What gets recorded
 
 What a tool call writes to the database through Laravel. One tool call is one change.
@@ -155,6 +167,8 @@ An undo is refused when:
 - the database rejects the old values, for example because a unique value has been taken
 - a record it created is used by others now
 - your application says so (see below)
+
+When the later edits are changes in this log, the refusal says which ones to undo first and in what order: "Undo changes #11 and #9 first, in that order, if the user wants to lose them too." It only names them when the user can see them all and undoing them is enough. If somebody also edited the same values outside MCP, it does not.
 
 Each undo is logged as a change too, with the user who asked for it.
 

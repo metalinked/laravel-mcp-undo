@@ -111,7 +111,7 @@ class McpUndo
             }
 
             try {
-                $entries = (new Reverter($log, app(Capture::class), $authorize && $user ? new Access($user) : null, $this->blockers))->revert();
+                $entries = (new Reverter($log, app(Capture::class), $authorize && $user ? new Access($user) : null, $this->blockers, $authorize ? fn (Change $other) => $this->allows($user, $other) : null))->revert();
             } catch (DecryptException $e) {
                 throw new CannotRevert("Change #{$log->id} cannot be undone: it was encrypted with another application key.", previous: $e);
             } catch (QueryException $e) {

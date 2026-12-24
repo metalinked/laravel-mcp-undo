@@ -16,7 +16,7 @@ use Metalinked\McpUndo\Facades\McpUndo;
 use Metalinked\McpUndo\Models\Change;
 
 #[Name('mcp_undo_revert_change')]
-#[Description('Undo a change made through this server (an id from mcp_undo_list_changes): the records go back to how they were before. It refuses if they were edited since. Ask the user before undoing.')]
+#[Description('Undo a change made through this server (an id from mcp_undo_list_changes): the records go back to how they were before. It refuses if they were edited since, and says which changes to undo first when those edits were made here too. Ask the user before undoing, also those.')]
 #[IsDestructive]
 class RevertChange extends Tool
 {

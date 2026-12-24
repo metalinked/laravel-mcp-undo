@@ -19,6 +19,9 @@ use Throwable;
  */
 class RecordingCallTool extends CallTool
 {
+    // Where the note goes in the structured content
+    public const KEY = 'mcp_undo';
+
     public function handle(JsonRpcRequest $request, ServerContext $context): Generator|JsonRpcResponse
     {
         $capture = app(Capture::class);
@@ -90,6 +93,12 @@ class RecordingCallTool extends CallTool
         if ($note !== null && isset($response->content['result'])) {
             $result = (array) $response->content['result'];
             $result['content'][] = ['type' => 'text', 'text' => $note];
+
+            // Some clients give the agent only this when a tool has it
+            if (is_array($structured = $result['structuredContent'] ?? null) && ! array_is_list($structured)) {
+                $result['structuredContent'] = $structured + [self::KEY => $note];
+            }
+
             $response->content['result'] = $result;
         }
 
