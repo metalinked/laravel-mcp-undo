@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-12-24
 
 - Fixed: when a tool answers with structured content, some clients did not give the agent the change number, nor the warning that something was not recorded. Both are now in the structured content too, as `mcp_undo`. Tools with an `outputSchema()` declare the key to the client. Tests that compare the whole structured content of a tool that writes need it added.
 - `mcp_undo_list_changes` and the answer of `mcp_undo_revert_change` shorten the values of more than 200 characters to the part that changed, and say so in `shortened`. What is stored does not change.
