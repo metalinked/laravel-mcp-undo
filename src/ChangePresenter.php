@@ -18,6 +18,44 @@ class ChangePresenter
     // Longer values are shortened to about this many characters
     private const LENGTH = 200;
 
+    // A whole answer. Clients cut or refuse a longer one, and the agent has to read all of it
+    private const SIZE = 40_000;
+
+    /**
+     * Several changes in one answer. When they are too long, the last rows are left out.
+     *
+     * @param  iterable<Change>  $changes
+     * @return list<array<string, mixed>>
+     */
+    public static function presentAll(iterable $changes): array
+    {
+        $left = self::SIZE;
+        $presented = [];
+
+        foreach ($changes as $change) {
+            $data = self::present($change);
+            $kept = [];
+
+            foreach ($data['changes'] as $entry) {
+                $left -= strlen((string) json_encode($entry, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+
+                if ($left < 0) {
+                    break;
+                }
+
+                $kept[] = $entry;
+            }
+
+            if ($more = ($data['more_changes'] ?? 0) + count($data['changes']) - count($kept)) {
+                $data['more_changes'] = $more;
+            }
+
+            $presented[] = [...$data, 'changes' => $kept];
+        }
+
+        return $presented;
+    }
+
     public static function present(Change $change, bool $whole = false): array
     {
         try {

@@ -6,6 +6,7 @@ use Closure;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\DetectsConcurrencyErrors;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Collection;
@@ -126,38 +127,19 @@ class McpUndo
             }
 
             try {
-                $entries = (new Reverter($log, app(Capture::class), $authorize && $user ? new Access($user) : null, $this->blockers, $authorize ? fn (Change $other) => $this->allows($user, $other) : null))->revert();
+                $reverter = new Reverter($log, app(Capture::class), $authorize && $user ? new Access($user) : null, $this->blockers, $authorize ? fn (Change $other) => $this->allows($user, $other) : null);
             } catch (DecryptException $e) {
                 throw new CannotRevert("Change #{$log->id} cannot be undone: it was encrypted with another application key.", previous: $e);
-            } catch (QueryException $e) {
-                // The transaction is gone: start again
-                if ($this->causedByConcurrencyError($e)) {
-                    throw $e;
-                }
-
-                // For example, a unique value taken or a related record deleted since
-                report($e);
-
-                throw new CannotRevert("Change #{$log->id} cannot be undone: the database refused to restore the previous values.", previous: $e);
             }
 
-            $undo = $this->log(
-                $entries,
-                $tool,
-                "Undo #{$log->id}: {$log->summary}",
-                null,
-                $user,
-                $client,
-                ['action' => Change::REVERT, 'subject_type' => $log->subject_type, 'subject_id' => $log->subject_id],
-            );
+            $undo = fn () => $this->finish($log, $this->entriesOf($reverter, $log), $tool, $user, $client);
 
-            $log->update(['reverted_by_id' => $undo->id]);
-
-            foreach ($this->afterReverting as $callback) {
-                $this->finishReverting($callback, $undo, $log);
+            // Records on other connections go back whole or not at all too
+            foreach (array_diff_key($reverter->connections(), [$log->getConnection()->getName() => true]) as $connection) {
+                $undo = fn () => $connection->transaction($undo);
             }
 
-            return $undo;
+            return $undo();
         }, 3);
 
         try {
@@ -172,6 +154,52 @@ class McpUndo
     }
 
     /**
+     * @return list<array<string, mixed>>
+     */
+    private function entriesOf(Reverter $reverter, Change $log): array
+    {
+        try {
+            return $reverter->revert();
+        } catch (QueryException $e) {
+            // The transaction is gone: start again
+            if ($this->causedByConcurrencyError($e)) {
+                throw $e;
+            }
+
+            // For example, a unique value taken or a related record deleted since
+            report($e);
+
+            throw new CannotRevert("Change #{$log->id} cannot be undone: the database refused to restore the previous values.", previous: $e);
+        }
+    }
+
+    /**
+     * Log an undo, and run what the application does after it.
+     *
+     * @param  list<array<string, mixed>>  $entries
+     */
+    private function finish(Change $log, array $entries, string $tool, ?Authenticatable $user, ?string $client): Change
+    {
+        $undo = $this->log(
+            $entries,
+            $tool,
+            "Undo #{$log->id}: {$log->summary}",
+            null,
+            $user,
+            $client,
+            ['action' => Change::REVERT, 'subject_type' => $log->subject_type, 'subject_id' => $log->subject_id],
+        );
+
+        $log->update(['reverted_by_id' => $undo->id]);
+
+        foreach ($this->afterReverting as $callback) {
+            $this->finishReverting($callback, $undo, $log);
+        }
+
+        return $undo;
+    }
+
+    /**
      * The latest changes the user is allowed to see, newest first.
      *
      * @return Collection<int, Change>
@@ -181,6 +209,9 @@ class McpUndo
         if (! $this->authorizer) {
             return Change::query()
                 ->where('user_id', $this->userId($user))
+                ->when($user, fn (Builder $query, Authenticatable $user) => $query->where(
+                    fn (Builder $query) => $query->whereNull('user_type')->orWhere('user_type', Change::typeOfUser($user))
+                ))
                 ->latest('id')
                 ->limit($limit)
                 ->get()
@@ -200,7 +231,7 @@ class McpUndo
     {
         return $this->authorizer
             ? (bool) ($this->authorizer)($user, $change)
-            : $change->user_id === $this->userId($user);
+            : $change->isBy($user);
     }
 
     /**
@@ -318,6 +349,7 @@ class McpUndo
 
         return Change::query()->create([
             'user_id' => $this->userId($user),
+            'user_type' => $user ? Change::typeOfUser($user) : null,
             'client' => $client ?? ($this->clientResolver ? ($this->clientResolver)($user) : null),
             'tool' => $tool,
             'action' => $action,

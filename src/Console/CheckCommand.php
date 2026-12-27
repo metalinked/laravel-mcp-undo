@@ -32,7 +32,7 @@ class CheckCommand extends Command
         $this->components->twoColumnDetail('Laravel', $this->laravel->version());
         $this->components->twoColumnDetail('laravel/mcp', InstalledVersions::getPrettyVersion('laravel/mcp') ?? '?');
 
-        $log = $this->check('The table of changes exists', fn () => (new Change)->getConnection()->getSchemaBuilder()->hasTable((new Change)->getTable())
+        $log = $this->check('The table of changes is up to date', fn () => (new Change)->getConnection()->getSchemaBuilder()->hasColumn((new Change)->getTable(), 'user_type')
             ?: throw new RuntimeException('Run php artisan migrate.'));
 
         if (! extension_loaded('pdo_sqlite')) {

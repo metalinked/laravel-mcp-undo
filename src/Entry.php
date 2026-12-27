@@ -42,16 +42,28 @@ final class Entry
         return ! $this->model && $this->data['key'] === null;
     }
 
-    public function isAbout(Model $record): bool
+    // Its user can read it or delete it, and that is not work to keep
+    public function isNotification(): bool
     {
-        if ($this->table->id() !== Table::of($record->getConnection(), $record->getTable())->id()) {
-            return false;
-        }
+        return $this->isCreation() && $this->table->baseName() === 'notifications';
+    }
 
-        $name = $record->getKeyName();
-        $id = $this->data['id'] ?? $this->data['key'][$name] ?? $this->data['before'][$name] ?? $this->data['after'][$name] ?? null;
+    /**
+     * Columns whose later changes do not count.
+     *
+     * @return list<string>
+     */
+    public function ignored(): array
+    {
+        return [...Snapshot::ignored($this->model), ...($this->isNotification() ? ['read_at'] : [])];
+    }
 
-        return $id !== null && Snapshot::same($id, Stream::contents($record->getRawOriginal($name)));
+    /**
+     * The value that tells the row apart for a model whose key has this name.
+     */
+    public function keyFor(string $name): mixed
+    {
+        return $this->data['id'] ?? $this->data['key'][$name] ?? $this->data['before'][$name] ?? $this->data['after'][$name] ?? null;
     }
 
     public function current(): ?array

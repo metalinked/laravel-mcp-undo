@@ -5,6 +5,7 @@ namespace Metalinked\McpUndo;
 use Illuminate\Contracts\Database\Query\Expression;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Str;
 use RuntimeException;
 use stdClass;
 use WeakMap;
@@ -144,6 +145,48 @@ final class Table
     }
 
     /**
+     * Values that no other row has, for those of these columns that a unique index limits. Two
+     * rows that swapped theirs can only go back if one of them lets go first.
+     *
+     * @param  list<string>  $columns
+     * @return array<string, mixed>
+     */
+    public function freeValues(array $columns): array
+    {
+        $values = [];
+
+        foreach (array_filter($this->indexes(), fn (array $index) => $index['limits'] && ! $index['primary']) as $index) {
+            foreach (array_intersect($index['columns'], $columns) as $column) {
+                if ($value = $this->freeValue($column)) {
+                    $values[$column] = $value[0];
+
+                    break;
+                }
+            }
+        }
+
+        return $values;
+    }
+
+    /**
+     * @return array{mixed}|array{} Empty when there is no way to know one
+     */
+    private function freeValue(string $name): array
+    {
+        $column = $this->columns()[$name];
+        $length = preg_match('/\((\d+)\)/', $column['type'], $match) ? (int) $match[1] : 16;
+
+        return match (true) {
+            $column['nullable'] => [null],
+            preg_match('/^((tiny|small|medium|big)?int|numeric|decimal|float|double|real)/i', $column['type_name']) === 1 => [$this->query()->max($name) + 1],
+            preg_match('/char|text/i', $column['type_name']) === 1 => [Str::random(min($length, 16))],
+            preg_match('/^(uuid|uniqueidentifier)/i', $column['type_name']) === 1 => [(string) Str::uuid()],
+            preg_match('/^(date|timestamp)/i', $column['type_name']) === 1 => [date('Y-m-d', random_int(86400, 2_000_000_000))],
+            default => [],
+        };
+    }
+
+    /**
      * @param  array<string, mixed>  $criteria
      * @return array<string, mixed>|null
      */
@@ -230,6 +273,18 @@ final class Table
         }
 
         return $values;
+    }
+
+    /**
+     * The same with every digit of the numbers: PDO sends a float as text, and PHP writes only
+     * 14 of its 17.
+     *
+     * @param  array<string, mixed>  $values
+     * @return array<string, mixed>
+     */
+    private function exact(array $values): array
+    {
+        return array_map(fn (mixed $value) => is_float($value) && is_finite($value) ? var_export($value, true) : $value, $this->writable($values));
     }
 
     /**
@@ -341,12 +396,12 @@ final class Table
 
     public function insert(array $row): void
     {
-        $this->query()->insert($this->writable($row));
+        $this->query()->insert($this->exact($row));
     }
 
     public function update(array $key, array $values): void
     {
-        $this->match($this->query(), $key)->update($this->writable($values));
+        $this->match($this->query(), $key)->update($this->exact($values));
     }
 
     public function delete(array $key): void
@@ -378,14 +433,14 @@ final class Table
 
     private function match(Builder $query, array $values): Builder
     {
-        foreach ($this->writable($values) as $column => $value) {
+        foreach ($this->exact($values) as $column => $value) {
             $value === null ? $query->whereNull($column) : $query->where($column, $value);
         }
 
         return $query;
     }
 
-    private function baseName(): string
+    public function baseName(): string
     {
         return substr($this->name, (int) strrpos('.'.$this->name, '.'));
     }
@@ -407,14 +462,15 @@ final class Table
     }
 
     /**
-     * Without the unique ones that do not cover the whole table ("where deleted_at is null") or
-     * that are on an expression ("lower(email)"): two rows can have the same values there.
+     * The unique ones that do not cover the whole table ("where deleted_at is null") or that are
+     * on an expression ("lower(email)") limit the values too, but two rows can have the same ones
+     * in those columns.
      *
      * @return list<array<string, mixed>>
      */
     private function readIndexes(): array
     {
-        $indexes = $this->connection->getSchemaBuilder()->getIndexes($this->name);
+        $indexes = array_map(fn (array $index) => [...$index, 'limits' => $index['unique']], $this->connection->getSchemaBuilder()->getIndexes($this->name));
 
         if (! array_filter($indexes, fn (array $index) => $index['unique'] && ! $index['primary'])) {
             return $indexes;
@@ -430,7 +486,7 @@ final class Table
         };
         $names = array_map(strtolower(...), array_column($inexact, 'name'));
 
-        return array_values(array_filter($indexes, fn (array $index) => ! in_array($index['name'], $names, true)));
+        return array_map(fn (array $index) => [...$index, 'unique' => $index['unique'] && ! in_array($index['name'], $names, true)], $indexes);
     }
 
     /**

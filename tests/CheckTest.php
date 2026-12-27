@@ -3,6 +3,7 @@
 namespace Metalinked\McpUndo\Tests;
 
 use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Mcp\Server\Methods\CallTool;
@@ -23,6 +24,13 @@ class CheckTest extends TestCase
     public function test_it_fails_when_the_table_is_missing(): void
     {
         Schema::drop('mcp_undo_changes');
+
+        $this->artisan('mcp-undo:check')->expectsOutputToContain('php artisan migrate')->assertFailed();
+    }
+
+    public function test_it_fails_when_the_table_is_from_an_older_version(): void
+    {
+        Schema::table('mcp_undo_changes', fn (Blueprint $table) => $table->dropColumn('user_type'));
 
         $this->artisan('mcp-undo:check')->expectsOutputToContain('php artisan migrate')->assertFailed();
     }

@@ -5,6 +5,8 @@ namespace Metalinked\McpUndo\Tests;
 use App\Models\Note;
 use Closure;
 use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Metalinked\McpUndo\Exceptions\CannotRevert;
@@ -189,6 +191,40 @@ class HooksTest extends TestCase
         $this->assertNull($change->before($post, 'status'));
         $this->assertNull($change->before(Comment::query()->firstOrFail(), 'body'));
         $this->assertNull($change->before(Post::create(['title' => 'Other']), 'title'));
+    }
+
+    public function test_a_query_that_fails_after_an_undo_is_not_taken_for_the_undo(): void
+    {
+        $post = Post::create(['title' => 'Hello']);
+        $change = $this->change(fn () => $post->update(['title' => 'New']));
+        McpUndo::afterReverting(fn () => DB::table('not_a_table')->count());
+
+        try {
+            McpUndo::revert($change);
+            $this->fail('It did not fail.');
+        } catch (QueryException $e) {
+            $this->assertStringContainsString('not_a_table', $e->getMessage());
+        }
+
+        $this->assertSame('New', $post->refresh()->title);
+    }
+
+    public function test_a_change_is_read_once_however_many_records_are_asked_about(): void
+    {
+        DB::table('notes')->insert(array_fill(0, 50, ['body' => 'one']));
+        $change = $this->change(fn () => DB::table('notes')->update(['body' => 'two']))->fresh();
+        $encrypter = Crypt::getFacadeRoot();
+        Crypt::partialMock()->shouldReceive('decryptString')->once()->andReturnUsing($encrypter->decryptString(...));
+
+        $records = $change->affectedModels();
+
+        $this->assertCount(50, $records->filter(fn (Note $note) => $change->wrote($note, 'body') && $change->before($note, 'body') === 'one'));
+
+        // Unless its entries change
+        Crypt::swap($encrypter);
+        $change->entries = [];
+        $this->assertFalse($change->wrote($records->first()));
+        $this->assertTrue(unserialize(serialize($change))->is($change));
     }
 
     public function test_the_records_of_a_change_whose_model_was_removed(): void

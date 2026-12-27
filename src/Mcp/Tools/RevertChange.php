@@ -41,6 +41,6 @@ class RevertChange extends Tool
             return Response::error($e->getMessage());
         }
 
-        return Response::structured(['undo' => ChangePresenter::present($undo)]);
+        return Response::structured(['undo' => ChangePresenter::presentAll([$undo])[0]]);
     }
 }

@@ -5,6 +5,7 @@ namespace Metalinked\McpUndo\Tests;
 use Closure;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\QueryException;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Metalinked\McpUndo\Exceptions\CannotRevert;
@@ -13,6 +14,7 @@ use Metalinked\McpUndo\Mcp\Tools\ListChanges;
 use Metalinked\McpUndo\Models\Change;
 use Metalinked\McpUndo\Stream;
 use Metalinked\McpUndo\Tests\Fixtures\Comment;
+use Metalinked\McpUndo\Tests\Fixtures\Place;
 use Metalinked\McpUndo\Tests\Fixtures\Post;
 use Metalinked\McpUndo\Tests\Fixtures\RoundedPost;
 use Metalinked\McpUndo\Tests\Fixtures\Script;
@@ -174,6 +176,11 @@ class RoundTripTest extends TestCase
                 ? DB::update('update posts set TITLE = ?', ['New'])
                 : DB::table('posts')->update(['Title' => 'New']),
             'a raw update with a column in capitals' => fn () => DB::update('update posts set TITLE = ? where ID = 1', ['New']),
+            'two rows that swap a unique value' => function () {
+                foreach ([[1, 'tmp'], [2, 'ca'], [1, 'es']] as [$id, $locale]) {
+                    DB::table('translations')->where('id', $id)->update(['locale' => $locale]);
+                }
+            },
             'binary data' => fn () => DB::table('files')->update(['contents' => self::binary('ff00ff')]),
             'found by binary data' => fn () => DB::table('files')->where('id', self::binary('00ff10203040506070809fafbfcfdfef'))->delete(),
             'insert with binary data' => fn () => DB::table('files')->insert(['id' => self::binary('00aa10203040506070809fafbfcfdfef'), 'name' => 'new', 'contents' => self::binary('ff')]),
@@ -375,6 +382,57 @@ class RoundTripTest extends TestCase
             McpUndo::revert(Change::latest('id')->first());
 
             $this->assertEquals($before, $this->picture());
+        }
+    }
+
+    public function test_a_new_order_with_unique_positions(): void
+    {
+        Schema::create('steps', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedInteger('position')->unique();
+            $table->uuid('code')->unique();
+            $table->date('day')->unique();
+            $table->string('slug', 2)->unique();
+            $table->integer('turn')->nullable()->unique();
+        });
+        $step = fn (int $i) => ['position' => $i, 'code' => sprintf('00000000-0000-4000-8000-%012d', $i), 'day' => "2026-01-0$i", 'slug' => "s$i", 'turn' => $i];
+        DB::table('steps')->insert(array_map($step, [1, 2, 3]));
+        $before = $this->picture();
+
+        $this->runTool(function () use ($step) {
+            foreach ([1 => 7, 2 => 8, 3 => 9] as $id => $i) {
+                DB::table('steps')->where('id', $id)->update($step($i));
+            }
+            foreach ([1 => 2, 2 => 3, 3 => 1] as $id => $i) {
+                DB::table('steps')->where('id', $id)->update($step($i));
+            }
+        });
+        McpUndo::revert(Change::sole());
+
+        $this->assertEquals($before, $this->picture());
+    }
+
+    public function test_numbers_keep_every_digit(): void
+    {
+        Schema::create('places', function (Blueprint $table) {
+            $table->id();
+            $table->double('lat');
+        });
+        DB::statement('insert into places (lat) values (41.1234567890123456), (2.1234567890123456)');
+        $exact = fn () => array_map(fn ($lat) => var_export((float) $lat, true), DB::table('places')->orderBy('id')->pluck('lat')->all());
+        $before = $exact();
+        $this->assertGreaterThan(16, strlen($before[0]));
+
+        foreach ([
+            fn () => DB::table('places')->update(['lat' => 3]),
+            fn () => DB::table('places')->delete(),
+            fn () => Place::find(1)->update(['lat' => 3]),
+            fn () => Place::find(1)->delete(),
+        ] as $write) {
+            $this->runTool($write)->assertSee('Recorded as change');
+            McpUndo::revert(Change::latest('id')->first());
+
+            $this->assertSame($before, $exact());
         }
     }
 

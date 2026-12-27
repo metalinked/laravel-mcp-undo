@@ -3,6 +3,7 @@
 namespace Metalinked\McpUndo;
 
 use Closure;
+use Illuminate\Database\Connection;
 use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
@@ -24,6 +25,12 @@ class Reverter
 
     /** @var array<string, true> Ids of the rows this undo deletes */
     private array $leaving = [];
+
+    /** @var array<string, true> Ids of the other rows of the change */
+    private array $staying = [];
+
+    /** @var list<array<string, mixed>> What went with the records that were deleted even if used, as log entries */
+    private array $lost = [];
 
     private References $references;
 
@@ -52,10 +59,11 @@ class Reverter
         $this->noteLeaving();
         $pending = $this->undoAll(array_reverse($this->entries));
 
-        // New records that point at each other: let go of the links first
+        // New records that point at each other, or rows that swapped a unique value: let go first
         if ($pending['left']) {
             foreach ($pending['left'] as $entry) {
                 $this->unlink($entry);
+                $this->freeUnique($entry);
             }
 
             $pending = $this->undoAll($pending['left']);
@@ -73,7 +81,7 @@ class Reverter
 
         $this->access?->assertVisible(array_filter($this->entries, fn (Entry $entry) => ! $entry->isCreation()));
 
-        return array_map(fn (array $entry) => [
+        $entries = array_map(fn (array $entry) => [
             ...$entry,
             'op' => match (true) {
                 $entry['before'] === null => Change::DELETE,
@@ -82,7 +90,21 @@ class Reverter
             },
             'before' => $entry['after'],
             'after' => $entry['before'],
-        ], array_reverse($this->change->entries));
+        ], array_reverse(array_map(fn (Entry $entry) => $entry->data, $this->entries)));
+
+        return $this->lost ? Entry::merge($entries, $this->lost) : $entries;
+    }
+
+    /**
+     * The connections it writes to.
+     *
+     * @return array<string, Connection>
+     */
+    public function connections(): array
+    {
+        $connections = array_map(fn (Entry $entry) => $entry->table->connection, $this->entries);
+
+        return array_combine(array_map(fn (Connection $connection) => (string) $connection->getName(), $connections), $connections);
     }
 
     /**
@@ -126,6 +148,7 @@ class Reverter
         }
 
         $current = $entry->current();
+        $isUsed = false;
 
         if ($entry->isCreation()) {
             // A cascade of this same undo may have taken it already
@@ -133,32 +156,89 @@ class Reverter
                 return;
             }
 
-            $this->assertUnused($entry, $current);
+            $isUsed = $this->isUsed($entry, $current);
         }
 
-        if (! $entry->model) {
-            $this->undoRow($entry, $current);
+        $hasEvents = $entry->model && ! ($entry->data['quiet'] ?? false);
+        $write = match (true) {
+            ! $entry->model => fn () => $this->undoRow($entry),
+            $hasEvents => fn () => $this->undoModel($entry),
+            default => fn () => Model::withoutEvents(fn () => $this->undoModel($entry)),
+        };
+
+        if (! $hasEvents && ! $isUsed) {
+            $write();
+            $entry->model && $this->restoreEntry($entry, $current);
 
             return;
         }
 
-        $write = fn () => $this->undoModel($entry);
-
-        if ($entry->data['quiet'] ?? false) {
-            Model::withoutEvents($write);
-            $this->restoreEntry($entry, $current);
-
-            return;
-        }
+        $tracker = new Tracker;
+        $this->capture->track($tracker, $write);
+        $lost = $isUsed ? $this->lostWith($tracker, $entry, $current) : null;
 
         // The application's listeners run, for caches or search indexes, but what they write
         // is taken back: the rows have to end up as they were, not as a new save leaves them
-        $tracker = new Tracker;
-        $this->capture->track($tracker, $write);
-        $this->settle($tracker, $entry, $current);
+        if ($hasEvents) {
+            $this->settle($tracker, $entry, $current, $lost);
+        }
+
+        if ($isUsed) {
+            array_push($this->lost, ...$tracker->entries($lost));
+        }
     }
 
-    private function undoRow(Entry $entry, ?array $current): void
+    /**
+     * The rows that used a record and go with it, or let go of it: by a foreign key, or because
+     * its model does it in an event. Putting them back would leave them pointing at nothing.
+     *
+     * @return array<string, true> By id
+     */
+    private function lostWith(Tracker $tracker, Entry $entry, array $current): array
+    {
+        $lost = [];
+        $key = $entry->table->keyOf($current);
+
+        foreach ($tracker->rows() as $row) {
+            if ($row['before'] === null || $row['id'] === $entry->table->idOf($current) || isset($this->leaving[$row['id']])) {
+                continue;
+            }
+
+            $unlinked = fn () => array_filter($row['before'], fn (mixed $value, string $column) => $value !== null && $row['current'][$column] === null
+                && array_filter($key, fn (mixed $id) => Snapshot::same($id, $value)), ARRAY_FILTER_USE_BOTH);
+
+            if ($row['current'] !== null && ! $this->wentToTrash($row) && ! $unlinked()) {
+                continue;
+            }
+
+            // It has to go back to how it was before this one can go
+            if (isset($this->staying[$row['id']])) {
+                throw new StillInUse("Change #{$this->change->id} cannot be undone: {$entry->label()} is used by other records of the same change.");
+            }
+
+            $lost[$row['id']] = true;
+        }
+
+        return $lost;
+    }
+
+    /**
+     * @param  array{table: Table, model: ?Model, before: array<string, mixed>, current: array<string, mixed>, ...}  $row
+     */
+    private function wentToTrash(array $row): bool
+    {
+        foreach ([$row['model'], ...Models::ofTable((string) $row['table']->connection->getName(), $row['table']->name)] as $model) {
+            $column = $model && method_exists($model, 'getDeletedAtColumn') ? $model->getDeletedAtColumn() : null;
+
+            if ($column && ($row['before'][$column] ?? null) === null && ($row['current'][$column] ?? null) !== null) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function undoRow(Entry $entry): void
     {
         match (true) {
             $entry->isCreation() => $entry->table->delete($entry->data['key']),
@@ -203,8 +283,10 @@ class Reverter
     /**
      * Leave the entry's row as it was before the change, and any other row a listener wrote as
      * it was before the listener ran.
+     *
+     * @param  array<string, true>|null  $lost  If others used the record, ids of the rows that went with it
      */
-    private function settle(Tracker $tracker, Entry $entry, ?array $current): void
+    private function settle(Tracker $tracker, Entry $entry, ?array $current, ?array $lost): void
     {
         $target = $entry->table->idOf($current ?? $entry->data['before']);
         $rows = array_reverse($tracker->rows());
@@ -214,13 +296,14 @@ class Reverter
         }
 
         foreach ($rows as $row) {
-            if ($row['id'] !== $target && ! isset($this->leaving[$row['id']])) {
+            if ($row['id'] !== $target && ! isset($this->leaving[$row['id']]) && ! isset($lost[$row['id']])) {
                 $this->restoreRow($row['table'], $row['key'], $row['current'], $row['before'], []);
             }
         }
 
         foreach ($tracker->keylessRows() as $row) {
-            if ($row['before'] !== $row['current']) {
+            // Of a used record, nothing says which of them pointed at it
+            if ($row['before'] !== $row['current'] && $lost === null) {
                 $row['table']->setCount($row['row'], $row['before']);
             }
         }
@@ -253,8 +336,13 @@ class Reverter
             $current === null ?: $table->delete($key);
         } elseif ($current === null) {
             $table->insert($wanted);
-        } elseif ($different = Snapshot::differences($wanted, $current, $ignored)) {
-            $table->update($key, array_intersect_key($wanted, array_flip($different)));
+        } else {
+            // Of a float, down to the last digit: the model may have written only the first 14
+            $floats = array_filter(array_diff_key($wanted, array_flip($ignored)), fn (mixed $value, string $column) => is_float($value) && $value !== $current[$column], ARRAY_FILTER_USE_BOTH);
+
+            if ($different = $floats + array_flip(Snapshot::differences($wanted, $current, $ignored))) {
+                $table->update($key, array_intersect_key($wanted, $different));
+            }
         }
     }
 
@@ -267,14 +355,39 @@ class Reverter
         }
     }
 
+    private function freeUnique(Entry $entry): void
+    {
+        if ($entry->isKeyless() || $entry->isCreation() || $entry->isRemoval() || ! $current = $entry->current()) {
+            return;
+        }
+
+        foreach ($entry->table->freeValues(array_keys($entry->data['before'])) as $column => $value) {
+            try {
+                $entry->table->connection->transaction(fn () => $entry->table->update($entry->table->keyOf($current), [$column => $value]));
+            } catch (QueryException $e) {
+                if ($this->causedByConcurrencyError($e)) {
+                    throw $e;
+                }
+
+                // For example, an enum. If it was needed, the undo is refused
+            }
+        }
+    }
+
     private function noteLeaving(): void
     {
         $keys = [];
 
         foreach ($this->entries as $entry) {
-            if ($entry->isCreation() && ! $entry->isKeyless() && $current = $entry->current()) {
+            if ($entry->isKeyless() || ! $current = $entry->current()) {
+                continue;
+            }
+
+            if ($entry->isCreation()) {
                 $this->leaving[$entry->table->idOf($current)] = true;
                 $keys[$entry->table->name][] = $entry->table->keyOf($current);
+            } else {
+                $this->staying[$entry->table->idOf($current)] = true;
             }
         }
 
@@ -356,12 +469,12 @@ class Reverter
                     $conflicts[] = $entry->label();
                 }
             } elseif (! $current = $entry->current()) {
-                if (! $entry->isRemoval()) {
+                if (! $entry->isRemoval() && ! $entry->isNotification()) {
                     $conflicts[] = $entry->label().' no longer exists';
                 }
             } elseif ($entry->isRemoval()) {
                 $conflicts[] = $entry->label().' exists again';
-            } elseif ($changed = Snapshot::differences($entry->data['after'], $current, Snapshot::ignored($entry->model))) {
+            } elseif ($changed = Snapshot::differences($entry->data['after'], $current, $entry->ignored())) {
                 $label = $entry->label().': '.implode(', ', $changed);
                 $entry->isCreation() ? $deleted[] = $label : $conflicts[] = $label;
             }
@@ -405,17 +518,22 @@ class Reverter
         return array_values($rows);
     }
 
-    private function assertUnused(Entry $entry, array $current): void
+    /**
+     * Whether other records use it, when the application says that it can be deleted even then.
+     */
+    private function isUsed(Entry $entry, array $current): bool
     {
+        if (! $tables = $this->references->to($entry, $current)) {
+            return false;
+        }
+
         $forced = config('mcp-undo.delete_even_if_used', []);
 
-        if ($forced === '*' || ($entry->model && in_array($entry->model::class, (array) $forced, true))) {
-            return;
-        }
-
-        if ($tables = $this->references->to($entry, $current)) {
+        if ($forced !== '*' && ! ($entry->model && in_array($entry->model::class, (array) $forced, true))) {
             throw new StillInUse("Change #{$this->change->id} cannot be undone: {$entry->label()} is already used by other records (".implode(', ', $tables).'), which would be lost or left orphaned.');
         }
+
+        return true;
     }
 
     private function isTrashed(Entry $entry, array $row): bool

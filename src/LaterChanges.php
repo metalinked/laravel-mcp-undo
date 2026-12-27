@@ -108,7 +108,7 @@ final class LaterChanges
         [$after, $row] = [self::values($entry, 'after'), $this->row($entry)];
 
         if ($after === null || $row === null) {
-            if ($after !== $row) {
+            if ($after !== $row && ! ($row === null && $entry->isNotification())) {
                 $this->wanted[self::id($entry)] = true;
             }
         } elseif ($columns = Snapshot::differences($after, $row, self::ignored($entry))) {
@@ -146,6 +146,10 @@ final class LaterChanges
     {
         foreach ($reverter->entries as $entry) {
             [$after, $row] = [self::values($entry, 'after'), $this->row($entry)];
+
+            if ($row === null && $entry->isNotification()) {
+                continue;
+            }
 
             if ($after === null || $row === null ? $after !== $row : Snapshot::differences($after, $row, self::ignored($entry))) {
                 return false;
@@ -214,7 +218,7 @@ final class LaterChanges
      */
     private static function ignored(Entry $entry): array
     {
-        return $entry->isKeyless() ? [] : Snapshot::ignored($entry->model);
+        return $entry->isKeyless() ? [] : $entry->ignored();
     }
 
     private static function id(Entry $entry): string

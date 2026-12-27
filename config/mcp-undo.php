@@ -7,7 +7,8 @@ return [
 
     /*
      * Undoing a creation deletes the record, and is refused when other records
-     * point at it. List here the models that can be deleted even then, or '*'.
+     * point at it. List here the models that can be deleted even then, or '*'. What
+     * the database or your model deletes with them is lost.
      */
     'delete_even_if_used' => [],
 

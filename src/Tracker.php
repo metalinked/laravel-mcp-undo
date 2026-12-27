@@ -269,14 +269,15 @@ final class Tracker
     /**
      * What is different now, as log entries.
      *
+     * @param  array<string, mixed>|null  $only  Of the rows with a key, only those with these ids
      * @return list<array<string, mixed>>
      */
-    public function entries(): array
+    public function entries(?array $only = null): array
     {
         $entries = [];
 
         foreach ($this->rows() as $row) {
-            if ($entry = $this->entry($row)) {
+            if (($only === null || isset($only[$row['id']])) && $entry = $this->entry($row)) {
                 $entries[$row['at']] = $entry;
             }
         }

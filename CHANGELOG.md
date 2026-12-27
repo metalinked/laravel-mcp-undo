@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.0 - 2026-12-27
+
+Run `php artisan migrate` after updating. The table of changes has a new column, and without it nothing is recorded. `php artisan mcp-undo:check` says if it is missing.
+
+- Fixed: in apps with more than one table of users, somebody could see and undo the changes of a user with the same id in another table. Changes now keep the table of the user. For the ones logged before, only the id is compared, until they are deleted.
+- `$change->isBy($user)` tells whether a user made the change. Use it in `authorizeUsing()` instead of comparing `user_id`.
+- Rows that swapped a unique value, such as a new order with a unique `position`, can be undone. Before, the undo was refused.
+- Fixed: with `delete_even_if_used`, an undo was refused when a foreign key deletes in cascade, and left orphans when the model deletes its children in an event. What hangs from the record goes with it now, and the undo lists it.
+- A database notification that its user has read or deleted no longer blocks the undo.
+- Fixed: when an undo writes to several database connections and is refused, it no longer leaves part of it done.
+- Fixed: a number in a `double` column came back with 14 digits.
+- `$change->wrote()` and `$change->before()` read the change once. With the example of the README for files, an undo of 1,000 rows took almost 9 seconds and now takes 0.3.
+- The answers of `mcp_undo_list_changes` and `mcp_undo_revert_change` have a maximum length of about 40 KB. `more_changes` says how many rows were left out.
+- With the tool search of `laravel/mcp`, a change has the names of the tools that wrote it, not `execute_tools`.
+- Tested with PHP 8.5.
+
 ## 0.4.1 - 2026-12-27
 
 - Fixed: an undo could say that it was done and leave the old value out. It happened with mass updates and `saveQuietly()`, when a cast of the model makes both values equal, such as 5 and 3 with a `boolean` cast.

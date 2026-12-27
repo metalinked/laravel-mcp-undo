@@ -3,9 +3,11 @@
 namespace Metalinked\McpUndo\Mcp;
 
 use Generator;
+use Illuminate\Support\Str;
 use Laravel\Mcp\Server\Methods\CallTool;
 use Laravel\Mcp\Server\ServerContext;
 use Laravel\Mcp\Server\Tool;
+use Laravel\Mcp\Server\Tools\ExecuteTools;
 use Laravel\Mcp\Transport\JsonRpcRequest;
 use Laravel\Mcp\Transport\JsonRpcResponse;
 use Metalinked\McpUndo\Capture;
@@ -25,7 +27,7 @@ class RecordingCallTool extends CallTool
     public function handle(JsonRpcRequest $request, ServerContext $context): Generator|JsonRpcResponse
     {
         $capture = app(Capture::class);
-        $tool = (string) ($request->params['name'] ?? '');
+        $tool = $this->toolName($request, $context);
         $capture->start();
 
         try {
@@ -42,6 +44,23 @@ class RecordingCallTool extends CallTool
         }
 
         return $this->annotate($response, $this->finish($capture, $tool, $context));
+    }
+
+    /**
+     * With the tool search of laravel/mcp, the agent calls one tool that runs the others.
+     */
+    private function toolName(JsonRpcRequest $request, ServerContext $context): string
+    {
+        $name = (string) ($request->params['name'] ?? '');
+        $calls = $request->params['arguments']['calls'] ?? null;
+
+        if (! is_array($calls) || ! $context->tools()->first(fn (Tool $tool) => $tool instanceof ExecuteTools && $tool->name() === $name)) {
+            return $name;
+        }
+
+        $names = array_unique(array_filter(array_column($calls, 'name'), is_string(...)));
+
+        return $names ? Str::limit(implode(', ', $names), 250) : $name;
     }
 
     private function stream(Capture $capture, string $tool, Generator $messages, ServerContext $context): Generator

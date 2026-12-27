@@ -5,10 +5,12 @@ namespace Metalinked\McpUndo\Tests;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use Metalinked\McpUndo\Exceptions\CannotRevert;
 use Metalinked\McpUndo\Facades\McpUndo;
 use Metalinked\McpUndo\Models\Change;
 use Metalinked\McpUndo\Recorder;
+use Metalinked\McpUndo\Tests\Fixtures\Category;
 use Metalinked\McpUndo\Tests\Fixtures\Comment;
 use Metalinked\McpUndo\Tests\Fixtures\Post;
 use Metalinked\McpUndo\Tests\Fixtures\PostWithLatest;
@@ -186,6 +188,141 @@ class RevertTest extends TestCase
         config(['mcp-undo.delete_even_if_used' => [Post::class]]);
         McpUndo::revert($change);
         $this->assertSame(0, Post::count());
+    }
+
+    public function test_what_hangs_from_a_record_deleted_even_if_used_goes_with_it(): void
+    {
+        config(['mcp-undo.delete_even_if_used' => '*']);
+        $byModel = fn () => Category::create(['name' => 'Food']);
+        $byTable = fn () => DB::table('categories')->insert(['name' => 'Food']);
+        $quietly = fn () => Category::withoutEvents($byModel);
+
+        foreach ([$byModel, $byTable, $quietly] as $create) {
+            $change = McpUndo::record('t', $create);
+            $id = DB::table('categories')->value('id');
+            $child = DB::table('categories')->insertGetId(['parent_id' => $id, 'name' => 'By a person']);
+            DB::table('categories')->insert(['parent_id' => $child, 'name' => 'By a person too']);
+
+            $undo = McpUndo::revert($change);
+
+            $this->assertSame(0, DB::table('categories')->count());
+            // The undo tells all that it deleted
+            $this->assertCount(3, $undo->entries);
+            $this->assertSame(['delete'], array_values(array_unique(array_column($undo->entries, 'op'))));
+        }
+    }
+
+    public function test_what_the_model_deletes_or_lets_go_with_it_is_not_put_back(): void
+    {
+        config(['mcp-undo.delete_even_if_used' => [Category::class]]);
+        Post::create(['title' => 'Untouched']);
+        $change = McpUndo::record('t', fn () => Category::create(['name' => 'Food']));
+        DB::table('categories')->insert([['parent_id' => 1, 'name' => 'Deleted'], ['parent_id' => 1, 'name' => 'Kept']]);
+        Category::deleting(function (Category $category) {
+            $category->children()->where('name', 'Deleted')->delete();
+            $category->children()->update(['parent_id' => null]);
+            // Nothing to do with the category: this is taken back as always
+            Post::query()->update(['title' => 'Touched']);
+        });
+
+        $undo = McpUndo::revert($change);
+
+        $this->assertSame([['name' => 'Kept', 'parent_id' => null]], DB::table('categories')->get(['name', 'parent_id'])->map(fn ($row) => (array) $row)->all());
+        $this->assertSame('Untouched', Post::sole()->title);
+        $this->assertCount(3, $undo->entries);
+    }
+
+    public function test_what_the_model_sends_to_the_trash_with_it_stays_there(): void
+    {
+        config(['mcp-undo.delete_even_if_used' => [Post::class]]);
+        $change = McpUndo::record('t', fn () => $this->makePost());
+        $child = Post::create(['title' => 'By a person']);
+        Comment::create(['post_id' => 1, 'body' => 'By a person']);
+        Post::deleting(function (Post $post) use ($child) {
+            Comment::where('post_id', $post->id)->delete();
+            $post->is($child) ?: $child->delete();
+        });
+
+        $undo = McpUndo::revert($change);
+
+        $this->assertSame([0, 0], [Post::count(), Comment::count()]);
+        $this->assertNotNull($child->fresh()->deleted_at);
+        $this->assertCount(3, $undo->entries);
+    }
+
+    public function test_a_row_of_the_same_change_is_not_lost_with_the_record(): void
+    {
+        config(['mcp-undo.delete_even_if_used' => '*']);
+        DB::table('categories')->insert([['name' => 'Old', 'parent_id' => null], ['name' => 'Soups', 'parent_id' => 1]]);
+
+        $change = McpUndo::record('t', function () {
+            DB::table('categories')->where('id', 2)->update(['name' => 'Warm soups']);
+            $new = Category::create(['name' => 'New']);
+            DB::table('categories')->where('id', 2)->update(['parent_id' => $new->id]);
+        });
+        McpUndo::revert($change);
+
+        $this->assertSame(['Old' => null, 'Soups' => 1], DB::table('categories')->orderBy('id')->pluck('parent_id', 'name')->all());
+    }
+
+    public function test_a_notification_that_its_user_read_or_deleted_does_not_block_the_undo(): void
+    {
+        Schema::create('notifications', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->string('type');
+            $table->text('data');
+            $table->timestamp('read_at')->nullable();
+            $table->timestamps();
+        });
+        $post = $this->makePost();
+        $edit = fn () => McpUndo::record('t', function () use ($post) {
+            $post->update(['title' => 'New']);
+            DB::table('notifications')->insert([
+                ['id' => (string) Str::uuid(), 'type' => 'edited', 'data' => 'a'],
+                ['id' => (string) Str::uuid(), 'type' => 'edited', 'data' => 'b'],
+            ]);
+        });
+
+        $change = $edit();
+        DB::table('notifications')->where('data', 'a')->update(['read_at' => now()]);
+        DB::table('notifications')->where('data', 'b')->delete();
+        McpUndo::revert($change);
+        $this->assertSame(['Hello', 0], [$post->refresh()->title, DB::table('notifications')->count()]);
+
+        // Reading them is a change like any other when the tool does it
+        $edit();
+        $read = McpUndo::record('t', fn () => DB::table('notifications')->update(['read_at' => now()]));
+        McpUndo::revert($read);
+        $this->assertSame(2, DB::table('notifications')->whereNull('read_at')->count());
+    }
+
+    public function test_a_refused_undo_leaves_nothing_done_on_another_connection(): void
+    {
+        config(['database.connections.second' => config('database.connections.'.config('database.default'))]);
+        $second = DB::connection('second');
+
+        try {
+            $second->getSchemaBuilder()->create('things', function (Blueprint $table) {
+                $table->id();
+                $table->string('name')->unique();
+            });
+            $second->table('things')->insert([['name' => 'a'], ['name' => 'b']]);
+            $change = McpUndo::record('t', function () use ($second) {
+                $second->table('things')->where('id', 1)->update(['name' => 'a2']);
+                $second->table('things')->where('id', 2)->update(['name' => 'b2']);
+            });
+            $names = fn () => $second->table('things')->orderBy('id')->pluck('name')->all();
+
+            $taken = $second->table('things')->insertGetId(['name' => 'a']);
+            $this->assertRefused($change, 'the database refused');
+            $this->assertSame(['a2', 'b2', 'a'], $names());
+
+            $second->table('things')->delete($taken);
+            McpUndo::revert($change);
+            $this->assertSame(['a', 'b'], $names());
+        } finally {
+            DB::purge('second');
+        }
     }
 
     public function test_the_latest_of_many_is_a_reference_like_the_others(): void

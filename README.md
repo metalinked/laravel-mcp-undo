@@ -28,6 +28,8 @@ composer require metalinked/laravel-mcp-undo
 php artisan migrate
 ```
 
+Run `php artisan migrate` after updating the package too.
+
 Add the `Undoable` trait to your MCP server:
 
 ```php
@@ -57,7 +59,7 @@ After a write, a text that follows the answer of the tool: "Recorded as change #
 
 If the tool has an `outputSchema()`, the client receives it with that key added, as an optional one. If your tests compare the whole structured content of a tool that writes, add the key there.
 
-`mcp_undo_list_changes` gives the latest changes with the values before and after. Values of more than 200 characters are shortened to the part that changed, with their real length in `shortened`, and so are those in the answer of an undo. To read the values of one change whole, the agent passes its `id`. The log always keeps them whole, and that is what an undo restores.
+`mcp_undo_list_changes` gives the latest changes with the values before and after. Values of more than 200 characters are shortened to the part that changed, with their real length in `shortened`, and so are those in the answer of an undo. A list that is too long leaves out the rows of the oldest changes, and says how many in `more_changes`. To read the values of one change whole, the agent passes its `id`. The log always keeps them whole, and that is what an undo restores.
 
 ## What gets recorded
 
@@ -161,7 +163,7 @@ An undo is refused when:
 
 - a column the change wrote has a different value now
 - a row of a relation was edited, or one it removed was added again. Rows that others added are kept
-- a record it touched is gone, or a record it deleted exists again
+- a record it touched is gone, or a record it deleted exists again. A database notification that its user has read or deleted does not count
 - it was already undone, or it is an undo itself
 - some of its writes could not be recorded
 - the database rejects the old values, for example because a unique value has been taken
@@ -216,6 +218,8 @@ To delete records of some models even when they are used:
 // config/mcp-undo.php
 'delete_even_if_used' => [App\Models\Draft::class], // or '*'
 ```
+
+What the database deletes in cascade, or your model in its events, goes with the record. The undo lists it, but it cannot be undone.
 
 ## Refusing an undo
 
@@ -313,7 +317,7 @@ By default each user sees and undoes only their own changes. To let admins see e
 
 ```php
 McpUndo::authorizeUsing(
-    fn (?User $user, Change $change) => $user?->is_admin || $change->user_id === ($user ? (string) $user->id : null)
+    fn (?User $user, Change $change) => $user?->is_admin || $change->isBy($user)
 );
 ```
 
@@ -357,7 +361,7 @@ A short edit takes about 0.8 KB on MySQL, so 10,000 of them take about 8 MB. Edi
 - If something fails while recording, your tool still writes the same as without the package. The agent is told that the change was not recorded.
 - A deadlock is passed on to your application, so `DB::transaction(..., attempts: 3)` tries again as usual.
 - An undo is a single transaction: everything goes back or nothing does.
-- The tests compare the whole database before the tool and after the undo, for about 70 ways of writing, on the three databases. A second suite mixes them at random, makes the package fail on purpose and runs several processes at once.
+- The tests compare the whole database before the tool and after the undo, for more than 70 ways of writing, on the three databases. A second suite mixes them at random, makes the package fail on purpose and runs several processes at once.
 - Recording reads the rows before and after each write. On a local MySQL, a tool call with one update takes between 1.5 and 7 ms more, depending on the setup.
 
 ## Configuration
@@ -375,7 +379,8 @@ It sets the table name, how long changes are kept, whether they are encrypted, h
 - `created_at` and `updated_at` are not compared, and an updated row keeps its latest `updated_at`.
 - Undoing the creation of a model with soft deletes leaves it in the trash.
 - Tested on SQLite, MySQL 8.0 and PostgreSQL 17. MariaDB and SQL Server have not been tested.
-- The log and your models must use the same database connection, or the transaction will not cover both.
+- `McpUndo::record()` only covers the connection of the log with its transaction. If the callback fails, what it wrote to another connection stays. An undo covers all the connections it writes to.
+- On MySQL, a `FLOAT` column comes back with 6 digits. `DOUBLE` and `DECIMAL` keep them all.
 
 ## Reporting a problem
 

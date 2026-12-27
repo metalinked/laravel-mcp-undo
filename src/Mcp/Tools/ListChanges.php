@@ -15,7 +15,7 @@ use Metalinked\McpUndo\Facades\McpUndo;
 use Metalinked\McpUndo\Models\Change;
 
 #[Name('mcp_undo_list_changes')]
-#[Description('List the latest changes made through this server, newest first, with the values before and after. Use it to check what was done in another conversation, or to find the id of a change to undo with mcp_undo_revert_change. Long values are shortened to the part that changed, and "shortened" gives their real length: pass the id of a change to read them whole.')]
+#[Description('List the latest changes made through this server, newest first, with the values before and after. Use it to check what was done in another conversation, or to find the id of a change to undo with mcp_undo_revert_change. Long values are shortened to the part that changed, and "shortened" gives their real length: pass the id of a change to read them whole. "more_changes" is how many of its rows are not shown.')]
 #[IsReadOnly]
 class ListChanges extends Tool
 {
@@ -42,6 +42,6 @@ class ListChanges extends Tool
 
         $changes = McpUndo::changesFor($request->user(), (int) ($data['limit'] ?? 20));
 
-        return Response::structured(['changes' => $changes->map(fn (Change $change) => ChangePresenter::present($change))->all()]);
+        return Response::structured(['changes' => ChangePresenter::presentAll($changes)]);
     }
 }
