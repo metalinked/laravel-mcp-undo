@@ -18,8 +18,8 @@ class Capture
     /** @var list<Tracker|null> The last one is listening. Null means nobody is */
     private array $trackers = [];
 
-    /** @var list<int> */
-    private array $changes = [];
+    /** @var list<array{id: ?int, unrecorded: array<string, string>}> What the tool recorded by hand */
+    private array $noted = [];
 
     private bool $busy = false;
 
@@ -30,19 +30,19 @@ class Capture
     public function start(): void
     {
         $this->trackers = [new Tracker];
-        $this->changes = [];
+        $this->noted = [];
         array_map($this->hook(...), DB::getConnections());
     }
 
     /**
-     * @return array{entries: list<array<string, mixed>>, changes: list<int>, unrecorded: array<string, string>}
+     * @return array{entries: list<array<string, mixed>>, noted: list<array{id: ?int, unrecorded: array<string, string>}>, unrecorded: array<string, string>}
      */
     public function stop(): array
     {
         $tracker = $this->trackers[0];
         $this->trackers = [];
 
-        return ['entries' => $tracker->entries(), 'changes' => $this->changes, 'unrecorded' => $tracker->unrecorded()];
+        return ['entries' => $tracker->entries(), 'noted' => $this->noted, 'unrecorded' => $tracker->unrecorded()];
     }
 
     public function isActive(): bool
@@ -83,11 +83,15 @@ class Capture
         return $this->track(null, $callback);
     }
 
-    // A change logged by the tool itself, to tell the agent its id too
-    public function note(Change $change): void
+    /**
+     * What the tool itself logged, to tell the agent about it too.
+     *
+     * @param  array<string, string>  $unrecorded
+     */
+    public function note(?Change $change, array $unrecorded): void
     {
-        if ($this->isActive()) {
-            $this->changes[] = $change->id;
+        if ($this->isActive() && ($change || $unrecorded)) {
+            $this->noted[] = ['id' => $change?->id, 'unrecorded' => $unrecorded];
         }
     }
 

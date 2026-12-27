@@ -11,6 +11,7 @@ use Metalinked\McpUndo\Models\Change;
 use Metalinked\McpUndo\Recorder;
 use Metalinked\McpUndo\Tests\Fixtures\Comment;
 use Metalinked\McpUndo\Tests\Fixtures\Post;
+use Metalinked\McpUndo\Tests\Fixtures\PostWithLatest;
 use Metalinked\McpUndo\Tests\Fixtures\Tag;
 use RuntimeException;
 
@@ -185,6 +186,18 @@ class RevertTest extends TestCase
         config(['mcp-undo.delete_even_if_used' => [Post::class]]);
         McpUndo::revert($change);
         $this->assertSame(0, Post::count());
+    }
+
+    public function test_the_latest_of_many_is_a_reference_like_the_others(): void
+    {
+        $create = fn () => McpUndo::record('t', fn () => PostWithLatest::create(['title' => 'New'])->comments()->create(['body' => 'Mine']));
+
+        McpUndo::revert($create());
+        $this->assertSame([0, 0], [DB::table('posts')->count(), Comment::count()]);
+
+        $change = $create();
+        Comment::create(['post_id' => PostWithLatest::sole()->id, 'body' => 'By a person']);
+        $this->assertRefused($change, 'already used by other records (comments)');
     }
 
     public function test_a_new_record_referenced_by_a_foreign_key_is_kept(): void

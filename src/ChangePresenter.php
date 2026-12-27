@@ -28,6 +28,8 @@ class ChangePresenter
             $problem = ['values' => 'encrypted with another application key'];
         }
 
+        $models = [];
+
         return [
             'id' => $change->id,
             'at' => $change->created_at?->toIso8601String(),
@@ -36,15 +38,23 @@ class ChangePresenter
             'action' => $change->action,
             'summary' => $change->summary,
             'reverted_by_id' => $change->reverted_by_id,
-            'changes' => array_map(fn (array $entry) => self::entry($entry, $whole), array_slice($entries, 0, self::ROWS)),
+            'changes' => array_map(function (array $entry) use ($whole, &$models) {
+                return self::entry($entry, $whole, $models);
+            }, array_slice($entries, 0, self::ROWS)),
         ] + (count($entries) > self::ROWS ? ['more_changes' => count($entries) - self::ROWS] : [])
             + ($problem ? ['cannot_be_undone' => $problem] : []);
     }
 
-    private static function entry(array $entry, bool $whole): array
+    /**
+     * @param  array<string, list<Model>>  $models  Those of each table already looked for
+     */
+    private static function entry(array $entry, bool $whole, array &$models): array
     {
         try {
-            $model = isset($entry['model']) ? Snapshot::newModel($entry['model']) : null;
+            // A row can be written without its model, and its private columns are the same
+            $known = isset($entry['model'])
+                ? [Snapshot::newModel($entry['model'])]
+                : $models[$entry['connection'].'|'.$entry['table']] ??= Models::ofTable($entry['connection'], $entry['table']);
         } catch (CannotRevert) {
             // The model was removed from the app, so its hidden columns are unknown
             unset($entry['before'], $entry['after']);
@@ -53,7 +63,7 @@ class ChangePresenter
         }
 
         foreach (['before', 'after'] as $side) {
-            $entry[$side] = $entry[$side] === null ? null : self::redact($entry[$side], $model);
+            $entry[$side] = $entry[$side] === null ? null : self::redact($entry[$side], $known);
         }
 
         unset($entry['quiet'], $entry['can'], $entry['scoped'], $entry['copies'], $entry['relation']['columns']);
@@ -99,16 +109,18 @@ class ChangePresenter
         return mb_strlen(mb_strcut($before, 0, $bytes));
     }
 
-    private static function redact(array $values, ?Model $model): array
+    /**
+     * @param  list<Model>  $models
+     */
+    private static function redact(array $values, array $models): array
     {
-        $hidden = [...config('mcp-undo.redact', []), ...($model?->getHidden() ?? [])];
-        $visible = $model?->getVisible() ?? [];
+        $hidden = array_merge(config('mcp-undo.redact', []), ...array_map(fn (Model $model) => $model->getHidden(), $models));
 
         foreach ($values as $column => $value) {
             if (in_array($column, $hidden, true)
-                || ($visible && ! in_array($column, $visible, true))
+                || array_filter($models, fn (Model $model) => $model->getVisible() && ! in_array($column, $model->getVisible(), true))
                 // Without a model nothing says which columns are private
-                || (! $model && preg_match('/password|secret|token|api_?key/i', $column))) {
+                || (! $models && preg_match('/password|secret|token|api_?key/i', $column))) {
                 $values[$column] = '[hidden]';
             }
         }

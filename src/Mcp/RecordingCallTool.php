@@ -3,7 +3,6 @@
 namespace Metalinked\McpUndo\Mcp;
 
 use Generator;
-use Illuminate\Support\Facades\Log;
 use Laravel\Mcp\Server\Methods\CallTool;
 use Laravel\Mcp\Server\ServerContext;
 use Laravel\Mcp\Server\Tool;
@@ -12,6 +11,7 @@ use Laravel\Mcp\Transport\JsonRpcResponse;
 use Metalinked\McpUndo\Capture;
 use Metalinked\McpUndo\Mcp\Tools\RevertChange;
 use Metalinked\McpUndo\McpUndo;
+use Metalinked\McpUndo\Models\Change;
 use Throwable;
 
 /**
@@ -63,11 +63,21 @@ class RecordingCallTool extends CallTool
         $notes = $changes = $unrecorded = [];
 
         try {
-            ['entries' => $entries, 'changes' => $changes, 'unrecorded' => $unrecorded] = $capture->stop();
+            ['entries' => $entries, 'noted' => $noted, 'unrecorded' => $unrecorded] = $capture->stop();
+            app(McpUndo::class)->warn("the tool {$tool}", $unrecorded);
+            $own = $entries ? app(McpUndo::class)->logEntries($entries, $tool, $unrecorded)->id : null;
 
-            if ($entries) {
-                $changes[] = app(McpUndo::class)->logEntries($entries, $tool, $unrecorded)->id;
+            // The tool may have rolled back what it recorded by hand
+            $ids = array_filter(array_column($noted, 'id'));
+            $kept = $ids ? Change::query()->useWritePdo()->whereKey($ids)->pluck('id')->all() : [];
+
+            foreach ($noted as $note) {
+                if ($note['id'] === null || in_array($note['id'], $kept, true)) {
+                    $unrecorded += $note['unrecorded'];
+                }
             }
+
+            $changes = [...$kept, ...($own ? [$own] : [])];
         } catch (Throwable $e) {
             report($e);
             $notes[] = 'These writes could not be recorded, so they cannot be undone.';
@@ -81,7 +91,6 @@ class RecordingCallTool extends CallTool
 
         if ($unrecorded) {
             $tables = implode(', ', array_keys($unrecorded));
-            Log::warning("mcp-undo: the tool {$tool} wrote to {$tables} without it being recorded.");
             $notes[] = "Some writes to {$tables} were not recorded, so this cannot be undone.";
         }
 

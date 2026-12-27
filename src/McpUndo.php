@@ -9,6 +9,7 @@ use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Metalinked\McpUndo\Exceptions\CannotRevert;
 use Metalinked\McpUndo\Models\Change;
@@ -46,21 +47,35 @@ class McpUndo
     ): ?Change {
         $capture = app(Capture::class);
 
-        $change = $capture->suspend(fn () => (new Change)->getConnection()->transaction(function () use ($tool, $callback, $summary, $subject, $user, $client) {
+        [$change, $unrecorded] = $capture->suspend(fn () => (new Change)->getConnection()->transaction(function () use ($tool, $callback, $summary, $subject, $user, $client) {
             $tracker = new Tracker;
             app(Capture::class)->track($tracker, fn () => $callback(new Recorder));
+            $entries = $tracker->entries();
+            $unrecorded = $tracker->unrecorded();
 
-            return ($entries = $tracker->entries())
-                ? $this->log($entries, $tool, $summary, $subject, $user, $client, ['unrecorded' => $tracker->unrecorded() ?: null])
-                : null;
+            return [$entries ? $this->log($entries, $tool, $summary, $subject, $user, $client, ['unrecorded' => $unrecorded ?: null]) : null, $unrecorded];
         }));
 
+        $this->warn($tool, $unrecorded);
+        $capture->note($change, $unrecorded);
+
         if ($change) {
-            $capture->note($change);
             $this->prune();
         }
 
         return $change;
+    }
+
+    /**
+     * @internal
+     *
+     * @param  array<string, string>  $unrecorded
+     */
+    public function warn(string $tool, array $unrecorded): void
+    {
+        if ($unrecorded) {
+            Log::warning("mcp-undo: {$tool} wrote to ".implode(', ', array_keys($unrecorded)).' without it being recorded.');
+        }
     }
 
     /**
@@ -255,7 +270,9 @@ class McpUndo
     {
         $days = (int) config('mcp-undo.keep_days');
 
-        if ($days < 1) {
+        // In a transaction of the application a deadlock here would undo its writes, and it has to
+        // know. The next change cleans up instead
+        if ($days < 1 || (new Change)->getConnection()->transactionLevel() > 0) {
             return;
         }
 
@@ -295,8 +312,8 @@ class McpUndo
 
         if ($subject) {
             // The subject itself may not be among what was written
-            $action = [$type, (string) $id] === [$subject->getMorphClass(), (string) $subject->getKey()] ? $action : Change::UPDATE;
-            [$type, $id] = [$subject->getMorphClass(), $subject->getKey()];
+            $action = [$type, (string) $id] === [Snapshot::typeOf($subject), (string) $subject->getKey()] ? $action : Change::UPDATE;
+            [$type, $id] = [Snapshot::typeOf($subject), $subject->getKey()];
         }
 
         return Change::query()->create([
@@ -323,7 +340,7 @@ class McpUndo
         $rows = array_values(array_filter($entries, fn (array $entry) => isset($entry['model'])));
 
         foreach ($rows as $entry) {
-            if ($subject && $entry['model'] === $subject->getMorphClass() && (string) $entry['id'] === (string) $subject->getKey()) {
+            if ($subject && $entry['model'] === Snapshot::typeOf($subject) && (string) $entry['id'] === (string) $subject->getKey()) {
                 return $entry;
             }
         }

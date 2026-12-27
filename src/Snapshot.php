@@ -2,6 +2,7 @@
 
 namespace Metalinked\McpUndo;
 
+use Illuminate\Database\ClassMorphViolationException;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Metalinked\McpUndo\Exceptions\CannotRevert;
@@ -123,6 +124,19 @@ class Snapshot
         $decoded = json_decode($json);
 
         return json_last_error() === JSON_ERROR_NONE ? serialize($sort($decoded)) : null;
+    }
+
+    /**
+     * The name of a model in a log entry. An application that enforces its morph map may have
+     * models that are not in it, because they are in no polymorphic relation.
+     */
+    public static function typeOf(Model $model): string
+    {
+        try {
+            return $model->getMorphClass();
+        } catch (ClassMorphViolationException) {
+            return $model::class;
+        }
     }
 
     /**

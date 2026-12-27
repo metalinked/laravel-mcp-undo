@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.1 - 2026-12-27
+
+- Fixed: an undo could say that it was done and leave the old value out. It happened with mass updates and `saveQuietly()`, when a cast of the model makes both values equal, such as 5 and 3 with a `boolean` cast.
+- Fixed: undoing an insert could also delete an older row. It needed a key made by the database and a unique index on part of the table (`where deleted_at is null`), on PostgreSQL or SQLite. Those indexes, and the ones on an expression, are no longer taken as what identifies a row.
+- Fixed: with `Relation::enforceMorphMap()`, the writes to models that are not in the map were not recorded, and `McpUndo::record()` failed.
+- Fixed: `mcp_undo_list_changes` showed the `$hidden` columns of a model when the row had been written without it, for example with `DB::table()`.
+- Fixed: when `McpUndo::record()` could not record something, the agent was not told and no warning was logged.
+- Fixed: the agent was given the number of a change that the tool had rolled back.
+- Fixed: a deadlock while deleting old changes was hidden from the transaction of the application. Old changes are no longer deleted inside one.
+- Fixed on PostgreSQL: an `insert` of several rows was reported as not recorded when the database writes a value in another way, such as 10 in a decimal column.
+- Fixed on PostgreSQL: a creation could not be undone if the model has a `latestOfMany()` relation.
+- Inserts whose key is made by the database, such as a UUID by default, are recorded without needing a unique index.
+
 ## 0.4.0 - 2026-12-24
 
 - Fixed: when a tool answers with structured content, some clients did not give the agent the change number, nor the warning that something was not recorded. Both are now in the structured content too, as `mcp_undo`. Tools with an `outputSchema()` declare the key to the client. Tests that compare the whole structured content of a tool that writes need it added.

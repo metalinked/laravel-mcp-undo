@@ -403,7 +403,34 @@ final class Table
      */
     private function indexes(): array
     {
-        return $this->schema->indexes ??= $this->connection->getSchemaBuilder()->getIndexes($this->name);
+        return $this->schema->indexes ??= $this->readIndexes();
+    }
+
+    /**
+     * Without the unique ones that do not cover the whole table ("where deleted_at is null") or
+     * that are on an expression ("lower(email)"): two rows can have the same values there.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function readIndexes(): array
+    {
+        $indexes = $this->connection->getSchemaBuilder()->getIndexes($this->name);
+
+        if (! array_filter($indexes, fn (array $index) => $index['unique'] && ! $index['primary'])) {
+            return $indexes;
+        }
+
+        $table = $this->connection->getTablePrefix().$this->baseName();
+
+        $inexact = match ($this->connection->getDriverName()) {
+            'sqlite' => $this->connection->select('select distinct il.name as name from pragma_index_list(?) il, pragma_index_info(il.name) ii where il."partial" = 1 or ii.name is null', [$table], false),
+            'pgsql' => $this->connection->select('select ic.relname as name from pg_index i join pg_class ic on ic.oid = i.indexrelid where i.indrelid = ?::regclass and (i.indpred is not null or i.indexprs is not null)', [$this->connection->getQueryGrammar()->wrapTable($this->name)], false),
+            'mysql' => $this->connection->select('select distinct index_name as name from information_schema.statistics where table_schema = coalesce(?, schema()) and table_name = ? and column_name is null', [str_contains($this->name, '.') ? strstr($this->name, '.', true) : null, $table], false),
+            default => [],
+        };
+        $names = array_map(strtolower(...), array_column($inexact, 'name'));
+
+        return array_values(array_filter($indexes, fn (array $index) => ! in_array($index['name'], $names, true)));
     }
 
     /**

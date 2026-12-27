@@ -315,7 +315,7 @@ final class Tracker
         }
 
         $entry = $model
-            ? array_filter(['model' => $model->getMorphClass(), 'id' => ($current ?? $before)[$model->getKeyName()], 'quiet' => ! $row['events'], 'scoped' => $row['scoped']])
+            ? array_filter(['model' => Snapshot::typeOf($model), 'id' => ($current ?? $before)[$model->getKeyName()], 'quiet' => ! $row['events'], 'scoped' => $row['scoped']])
             : array_filter(['table' => $table->name, 'connection' => $table->connection->getName(), 'key' => $row['key'], 'relation' => $row['relation']]);
 
         if ($before === null) {
@@ -442,7 +442,7 @@ final class Tracker
         }
 
         $table = Table::of($write->connection, $write->table);
-        $insert = ['table' => $table, 'write' => $write, 'identities' => [], 'generated' => 0];
+        $insert = ['table' => $table, 'write' => $write, 'identities' => [], 'generated' => 0, 'alike' => [], 'known' => []];
 
         $write->columns = array_keys($table->named(array_flip($write->columns)));
         $write->rows = array_map($table->named(...), $write->rows);
@@ -463,9 +463,11 @@ final class Tracker
             } elseif ($write->verb === 'insert' && $table->autoIncrement() !== null && ($values[$table->autoIncrement()] ?? null) === null) {
                 $insert['generated']++;
             } elseif ($identities) {
-                array_push($insert['identities'], ...$identities);
+                array_push($insert['identities'], ...($write->verb === 'insert' ? [reset($identities)] : $identities));
             } elseif ($table->autoIncrement() !== null) {
                 $insert['generated']++;
+            } elseif ($write->verb === 'insert' && $table->comparable($values)) {
+                $insert['alike'][] = $table->comparable($values);
             } else {
                 return 'the database generated the keys';
             }
@@ -473,6 +475,18 @@ final class Tracker
 
         if ($insert['generated'] && $insert['generated'] !== count($write->rows)) {
             return 'only some of the rows had a key';
+        }
+
+        // The database makes the keys and nobody says which: the new rows are those that have these
+        // values afterwards and did not exist before
+        if ($insert['alike']) {
+            $rows = $table->findAny($insert['alike'], $this->limit() + 1);
+
+            if (count($rows) > $this->limit()) {
+                return 'the database generated the keys';
+            }
+
+            $insert['known'] = array_fill_keys(array_map($table->idOf(...), $rows), true);
         }
 
         // An upsert or an "insert or ignore" finds some of the rows already there
@@ -507,13 +521,20 @@ final class Tracker
                         $this->notePicture($table, $criteria, $write, created: true);
                     }
 
-                    $identities = $insert['generated'] ? $this->generatedKeys($insert) : $insert['identities'];
+                    $identities = $insert['generated'] ? $this->generatedKeys($insert) : [...$insert['identities'], ...$insert['alike'] ?? []];
+                    $rows = [];
 
-                    return $identities ? $table->findAny($identities) : [];
+                    foreach ($identities ? $table->findAny($identities) : [] as $row) {
+                        if (! isset($insert['known'][$id = $table->idOf($row)])) {
+                            $rows[$id] = $row;
+                        }
+                    }
+
+                    // None at all means they were rolled back
+                    return $insert['generated'] && $rows && ! $this->areTheInserted($rows, $insert, $identities) ? null : $rows;
                 });
 
-                // None at all means they were rolled back
-                if ($insert['generated'] && $rows && ! $this->areTheInserted($rows, $insert)) {
+                if ($rows === null) {
                     $this->unrecorded[$table->name] = 'the new rows could not be told apart';
 
                     continue;
@@ -528,6 +549,13 @@ final class Tracker
             // For example, a key that the database stores in another way
             if ($write?->verb === 'insert' && count($rows) < count($insert['identities']) && ! isset($insert['undone'])) {
                 $this->unrecorded[$table->name] = 'the new rows could not be found';
+            }
+
+            // For example, somebody else added the same at that moment
+            if (($insert['alike'] ?? []) && count($rows) !== count($insert['alike']) + count($insert['identities']) && ! ($rows === [] && isset($insert['undone']))) {
+                $this->unrecorded[$table->name] = 'the new rows could not be told apart';
+
+                continue;
             }
 
             foreach ($rows as $row) {
@@ -561,7 +589,10 @@ final class Tracker
         return array_map(fn (int $id) => [$table->autoIncrement() => $id], $ids);
     }
 
-    private function areTheInserted(array $rows, array $insert): bool
+    /**
+     * @param  list<array<string, mixed>>  $keys
+     */
+    private function areTheInserted(array $rows, array $insert, array $keys): bool
     {
         if (count($rows) !== $insert['generated']) {
             return false;
@@ -572,17 +603,10 @@ final class Tracker
             return true;
         }
 
-        usort($rows, fn (array $a, array $b) => $a[$insert['table']->autoIncrement()] <=> $b[$insert['table']->autoIncrement()]);
+        // The database compares: it knows that 10 is 10.00 in a decimal, or a date in a timestamp
+        $expected = array_map(fn (array $values, array $key) => [...$insert['table']->comparable(array_filter($values, fn (mixed $value) => $value !== null)), ...$key], $insert['write']->rows, $keys);
 
-        foreach ($insert['write']->rows as $i => $values) {
-            foreach (array_filter($values, fn (mixed $value) => is_string($value) || is_int($value)) as $column => $value) {
-                if (! Snapshot::same($value, $rows[$i][$column] ?? null)) {
-                    return false;
-                }
-            }
-        }
-
-        return true;
+        return count($insert['table']->findAny($expected)) === count($rows);
     }
 
     /**
@@ -796,7 +820,7 @@ final class Tracker
         }
 
         return [
-            'model' => $relation->getParent()->getMorphClass(),
+            'model' => Snapshot::typeOf($relation->getParent()),
             'id' => $relation->getParent()->getKey(),
             'name' => $relation->getRelationName(),
             'columns' => array_values(array_filter([

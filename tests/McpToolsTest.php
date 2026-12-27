@@ -2,6 +2,10 @@
 
 namespace Metalinked\McpUndo\Tests;
 
+use Closure;
+use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Laravel\Mcp\Facades\Mcp;
 use Laravel\Mcp\Server\Attributes\Name;
 use Metalinked\McpUndo\Check\CheckTransport;
@@ -12,6 +16,7 @@ use Metalinked\McpUndo\Models\Change;
 use Metalinked\McpUndo\Recorder;
 use Metalinked\McpUndo\Tests\Fixtures\OwnConstructorServer;
 use Metalinked\McpUndo\Tests\Fixtures\Post;
+use Metalinked\McpUndo\Tests\Fixtures\PrivateUser;
 use Metalinked\McpUndo\Tests\Fixtures\PublishPost;
 use Metalinked\McpUndo\Tests\Fixtures\ReadOnlyServer;
 use Metalinked\McpUndo\Tests\Fixtures\Script;
@@ -67,6 +72,50 @@ class McpToolsTest extends TestCase
             ->assertDontSee(['old-secret', 'new-secret']);
 
         $this->assertSame('old-secret', $post->fresh()->secret);
+    }
+
+    public function test_hidden_columns_are_not_shown_either_when_the_model_was_not_used(): void
+    {
+        Relation::morphMap(['user' => PrivateUser::class]);
+        User::create(['name' => 'Ann']);
+
+        try {
+            McpUndo::record('t', fn () => DB::table('users')->update(['name' => 'Bob']));
+            Server::tool(ListChanges::class)->assertSee('[hidden]')->assertDontSee('Ann')->assertDontSee('Bob');
+        } finally {
+            Relation::morphMap([], false);
+        }
+
+        McpUndo::revert(Change::first());
+        $this->assertSame('Ann', User::sole()->name);
+    }
+
+    public function test_what_a_tool_records_by_hand_is_told_as_it_is(): void
+    {
+        Log::spy();
+        Post::create(['title' => 'Hello']);
+        $lost = fn () => DB::table('comments')->insertUsing(['post_id', 'body'], DB::table('posts')->select('id', 'title'));
+        $run = function (Closure $write) {
+            Script::$run = $write;
+
+            return UndoableServer::tool(Script::class)->assertOk();
+        };
+
+        // Nothing that can be recorded
+        $run(fn () => $this->assertNull(McpUndo::record('t', $lost)))
+            ->assertSee('Some writes to comments were not recorded')->assertDontSee('Recorded as change');
+        Log::shouldHaveReceived('warning')->once();
+
+        // A part of it
+        $run(fn () => McpUndo::record('t', fn () => Post::find(1)->update(['title' => 'New']) && $lost()))
+            ->assertSee('Recorded as change #1.')->assertSee('Some writes to comments were not recorded')->assertDontSee('to undo it');
+
+        // Recorded, and then rolled back by the tool
+        $run(function () {
+            DB::beginTransaction();
+            McpUndo::record('t', fn () => Post::find(1)->update(['title' => 'Newer']));
+            DB::rollBack();
+        })->assertDontSee('Recorded as change');
     }
 
     public function test_the_refusal_reaches_the_agent(): void

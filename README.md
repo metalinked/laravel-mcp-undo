@@ -337,7 +337,7 @@ The log holds whatever your records hold, including password hashes if a tool wr
 
 If you change `APP_KEY`, keep the old one in `APP_PREVIOUS_KEYS`, or the changes logged before cannot be undone. To store plain JSON, set `encrypt` to `false`.
 
-`mcp_undo_list_changes` hides each model's `$hidden` columns and those in the `redact` config from the agent.
+`mcp_undo_list_changes` hides each model's `$hidden` columns and those in the `redact` config from the agent. It does so too when the row was written without the model, if the model is in `app/Models` or in the morph map. Anywhere else, add the column to `redact`.
 
 ## How long changes are kept
 

@@ -3,6 +3,7 @@
 namespace Metalinked\McpUndo\Tests;
 
 use Closure;
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -13,6 +14,7 @@ use Metalinked\McpUndo\Models\Change;
 use Metalinked\McpUndo\Stream;
 use Metalinked\McpUndo\Tests\Fixtures\Comment;
 use Metalinked\McpUndo\Tests\Fixtures\Post;
+use Metalinked\McpUndo\Tests\Fixtures\RoundedPost;
 use Metalinked\McpUndo\Tests\Fixtures\Script;
 use Metalinked\McpUndo\Tests\Fixtures\Tag;
 use Metalinked\McpUndo\Tests\Fixtures\UndoableServer;
@@ -158,6 +160,7 @@ class RoundTripTest extends TestCase
             'mass delete with cascades' => fn () => DB::table('posts')->where('views', '<', 2)->delete(),
             'mass delete with a join' => fn () => DB::table('comments')->join('posts', 'posts.id', '=', 'comments.post_id')->where('posts.title', 'Two')->delete(),
             'mass insert' => fn () => Comment::insert([['post_id' => 1, 'body' => 'x'], ['post_id' => 2, 'body' => 'y'], ['post_id' => 1, 'body' => 'x']]),
+            'mass insert of whole numbers in a decimal' => fn () => DB::table('dish_versions')->insert([['dish_id' => 1, 'price' => 10], ['dish_id' => 1, 'price' => 11]]),
             'delete then insert again' => function () {
                 DB::table('translations')->where('post_id', 1)->delete();
                 DB::table('translations')->insert([['post_id' => 1, 'locale' => 'ca', 'name' => 'nou'], ['post_id' => 1, 'locale' => 'es', 'name' => 'nuevo']]);
@@ -283,6 +286,124 @@ class RoundTripTest extends TestCase
 
         $this->assertEquals($before, $this->picture());
         DB::purge();
+    }
+
+    private function membersWithKeysMadeByTheDatabase(): void
+    {
+        $key = match (DB::getDriverName()) {
+            'pgsql' => 'uuid primary key default gen_random_uuid()',
+            'mysql' => 'char(36) primary key default (uuid())',
+            default => 'text not null primary key default (lower(hex(randomblob(16))))',
+        };
+        DB::statement("create table members (id $key, email varchar(50) not null, deleted_at timestamp null)");
+    }
+
+    public function test_a_mass_insert_whose_values_the_database_writes_in_another_way(): void
+    {
+        $this->runTool(fn () => Post::insert([
+            ['title' => 'x', 'price' => 10, 'featured' => true, 'deleted_at' => '2026-01-01'],
+            ['title' => 'y', 'price' => '7.5', 'featured' => false, 'deleted_at' => null],
+        ]))->assertSee('Recorded as change')->assertDontSee('not recorded');
+
+        $this->assertCount(2, Change::sole()->entries);
+    }
+
+    public function test_keys_made_by_the_database(): void
+    {
+        $this->membersWithKeysMadeByTheDatabase();
+        DB::table('members')->insert([['email' => 'ann@example.com'], ['email' => 'bob@example.com']]);
+        $before = $this->picture();
+
+        $this->runTool(function () {
+            DB::table('members')->insert(['email' => 'ann@example.com']);
+            DB::table('members')->insert([['email' => 'ann@example.com'], ['email' => 'ann@example.com'], ['email' => 'eve@example.com']]);
+        })->assertSee('Recorded as change')->assertDontSee('not recorded');
+        $this->assertSame(6, DB::table('members')->count());
+        McpUndo::revert(Change::sole());
+
+        $this->assertEquals($before, $this->picture());
+    }
+
+    public function test_a_unique_index_on_part_of_the_table_does_not_say_which_row_is_new(): void
+    {
+        if (DB::getDriverName() === 'mysql') {
+            $this->markTestSkipped('MySQL has no partial indexes.');
+        }
+
+        $this->membersWithKeysMadeByTheDatabase();
+        DB::statement('create unique index members_email on members (email) where deleted_at is null');
+        DB::table('members')->insert(['email' => 'ann@example.com', 'deleted_at' => '2026-01-01 00:00:00']);
+        $before = $this->picture();
+
+        $this->runTool(fn () => DB::table('members')->insert(['email' => 'ann@example.com']))->assertDontSee('not recorded');
+        McpUndo::revert(Change::sole());
+
+        $this->assertEquals($before, $this->picture());
+    }
+
+    public function test_an_index_on_an_expression_does_not_identify_rows(): void
+    {
+        DB::statement('create table codes (locale varchar(5) not null, code varchar(20) not null)');
+        DB::statement(DB::getDriverName() === 'mysql'
+            ? 'create unique index codes_code on codes (locale, (lower(code)))'
+            : 'create unique index codes_code on codes (locale, lower(code))');
+        DB::table('codes')->insert([['locale' => 'ca', 'code' => 'A'], ['locale' => 'ca', 'code' => 'B']]);
+        $before = $this->picture();
+
+        $this->runTool(function () {
+            DB::table('codes')->where('code', 'A')->update(['code' => 'C']);
+            DB::table('codes')->where('code', 'B')->delete();
+        })->assertDontSee('not recorded');
+        McpUndo::revert(Change::sole());
+
+        $this->assertEquals($before, $this->picture());
+    }
+
+    public function test_what_a_cast_hides_goes_back_too(): void
+    {
+        $this->seedDatabase();
+        DB::table('posts')->update(['views' => 5, 'price' => 1.2]);
+        $before = $this->picture();
+
+        foreach ([
+            fn () => RoundedPost::query()->update(['views' => 3, 'price' => 1.9]),
+            fn () => RoundedPost::find(1)->setRawAttributes(['id' => 1, 'views' => 0, 'price' => 9.5])->saveQuietly(),
+            fn () => RoundedPost::find(1)->setRawAttributes(['id' => 1, 'views' => 0, 'price' => 9.5])->save(),
+        ] as $write) {
+            $this->runTool($write)->assertSee('Recorded as change');
+            $this->assertNotEquals($before, $this->picture());
+            McpUndo::revert(Change::latest('id')->first());
+
+            $this->assertEquals($before, $this->picture());
+        }
+    }
+
+    public function test_an_enforced_morph_map_without_the_model(): void
+    {
+        $this->seedDatabase();
+        $before = $this->picture();
+        Relation::enforceMorphMap(['user' => User::class]);
+
+        try {
+            $this->runTool(function () {
+                Post::find(1)->update(['title' => 'New']);
+                Post::find(2)->tags()->detach();
+                Post::create(['title' => 'New']);
+            })->assertSee('Recorded as change')->assertDontSee('not recorded');
+            $byHand = McpUndo::record('t', fn () => Post::find(3)->update(['title' => 'New']), subject: Post::find(3));
+
+            $this->assertSame(Post::class, $byHand->subject_type);
+            $this->assertCount(1, $byHand->affectedModels());
+            McpUndo::revert($byHand);
+            McpUndo::revert(Change::orderBy('id')->first());
+        } finally {
+            Relation::requireMorphMap(false);
+            Relation::morphMap([], false);
+        }
+
+        // The new post is in the trash
+        Post::onlyTrashed()->forceDelete();
+        $this->assertEquals($before, $this->picture());
     }
 
     public function test_a_change_through_a_relation_belongs_to_its_model(): void

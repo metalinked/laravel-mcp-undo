@@ -2,9 +2,11 @@
 
 namespace Metalinked\McpUndo;
 
+use Illuminate\Database\ClassMorphViolationException;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasOneOrMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Database\PostgresConnection;
 use Illuminate\Database\Query\Builder;
 
 /**
@@ -73,7 +75,13 @@ final class References
         $found = [];
 
         foreach (Snapshot::relationNames($model, HasOneOrMany::class, BelongsToMany::class) as $name) {
-            $relation = $model->{$name}();
+            try {
+                $relation = $model->{$name}();
+            } catch (ClassMorphViolationException) {
+                // Polymorphic, and the model is not in the enforced morph map: nothing can point at it
+                continue;
+            }
+
             $isPivot = $relation instanceof BelongsToMany;
             $table = $isPivot ? $relation->getTable() : $relation->getRelated()->getTable();
 
@@ -105,7 +113,15 @@ final class References
     // Locked, to see also what others added after this transaction began
     private function finds(Builder $query): bool
     {
-        return $query->useWritePdo()->lockForUpdate()->first() !== null;
+        // latestOfMany() adds its join at the last moment
+        $query->applyBeforeQueryCallbacks();
+
+        // PostgreSQL cannot lock a join with a group, and there it is not needed
+        if (! $query->joins || ! $query->getConnection() instanceof PostgresConnection) {
+            $query->lockForUpdate();
+        }
+
+        return $query->useWritePdo()->first() !== null;
     }
 
     /**

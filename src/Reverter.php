@@ -146,6 +146,7 @@ class Reverter
 
         if ($entry->data['quiet'] ?? false) {
             Model::withoutEvents($write);
+            $this->restoreEntry($entry, $current);
 
             return;
         }
@@ -225,11 +226,22 @@ class Reverter
         }
 
         // Last, and whatever the application did or did not do with it
-        if (! $entry->isCreation()) {
-            $wanted = $entry->isRemoval() ? $entry->data['before'] : [...$current, ...$entry->data['before']];
-            $key = $entry->table->keyOf($current ?? $entry->data['before']);
-            $this->restoreRow($entry->table, $key, $entry->table->find($key), $wanted, Snapshot::ignored($entry->model));
+        $this->restoreEntry($entry, $current);
+    }
+
+    /**
+     * Leave the row of the entry exactly as it was. Saving its model is not enough: Eloquent
+     * writes nothing when a cast makes both values equal, such as 5 and 3 for a boolean.
+     */
+    private function restoreEntry(Entry $entry, ?array $current): void
+    {
+        if ($entry->isCreation()) {
+            return;
         }
+
+        $wanted = $entry->isRemoval() ? $entry->data['before'] : [...$current, ...$entry->data['before']];
+        $key = $entry->table->keyOf($current ?? $entry->data['before']);
+        $this->restoreRow($entry->table, $key, $entry->table->find($key), $wanted, Snapshot::ignored($entry->model));
     }
 
     /**

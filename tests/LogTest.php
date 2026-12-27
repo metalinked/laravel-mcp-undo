@@ -104,6 +104,19 @@ class LogTest extends TestCase
         $this->assertSame([2], Change::orderBy('id')->pluck('id')->all());
     }
 
+    public function test_nothing_is_cleaned_inside_a_transaction_of_the_application(): void
+    {
+        $this->change('A');
+        DB::table('mcp_undo_changes')->update(['created_at' => now()->subDays(31)]);
+
+        // A deadlock there would undo what the application wrote, without it knowing
+        DB::transaction(fn () => $this->change('B'));
+        $this->assertSame(2, Change::count());
+
+        $this->change('C');
+        $this->assertSame([2, 3], Change::orderBy('id')->pluck('id')->all());
+    }
+
     public function test_the_days_can_be_changed_or_turned_off(): void
     {
         $this->change('A');

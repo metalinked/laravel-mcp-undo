@@ -111,13 +111,25 @@ final class Models
      */
     private static function of(Table $table): array
     {
+        $models = self::ofTable($table->connection->getName(), $table->name);
+
+        return array_values(array_filter($models, fn (Model $model) => ! array_filter($models, fn (Model $other) => is_subclass_of($model, $other::class))));
+    }
+
+    /**
+     * All of them, also those that extend others.
+     *
+     * @return list<Model>
+     */
+    public static function ofTable(string $connection, string $table): array
+    {
         $models = [];
 
         foreach (array_unique([...self::classes(), ...array_values(Relation::morphMap())]) as $class) {
             try {
                 $model = new $class;
 
-                if ($model->getTable() === $table->name && $model->getConnection()->getName() === $table->connection->getName()) {
+                if ($model->getTable() === $table && $model->getConnection()->getName() === $connection) {
                     $models[] = $model;
                 }
             } catch (Throwable) {
@@ -125,7 +137,7 @@ final class Models
             }
         }
 
-        return array_values(array_filter($models, fn (Model $model) => ! array_filter($models, fn (Model $other) => is_subclass_of($model, $other::class))));
+        return $models;
     }
 
     /**
